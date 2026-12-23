@@ -25,8 +25,8 @@ concurrency:
 env:
   FOXMES_DEPS_REVISION: '1'
   FOXMES_COLD_BUILD: ${{ github.event.inputs.cold_build == 'true' && '1' || '0' }}
-  FOXMES_VERSION: 1.13.5
-  FOXMES_VERSION_CODE: '1013005'
+  FOXMES_VERSION: 1.13.6
+  FOXMES_VERSION_CODE: '1013006'
 
 jobs:
   validate:
@@ -582,7 +582,7 @@ jobs:
 
   macos-deps:
     needs: validate
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 360
     outputs:
       artifact_digest: ${{ steps.prepared-deps.outputs.artifact-digest }}
@@ -658,7 +658,7 @@ jobs:
 
   macos-prepare:
     needs: macos-deps
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -790,7 +790,7 @@ jobs:
 
   macos-compile:
     needs: [macos-deps, macos-prepare]
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -928,7 +928,7 @@ jobs:
 
   macos-build:
     needs: [macos-deps, macos-prepare, macos-compile]
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 360
     env:
       FOXMES_DEPENDENCY_CONTEXT: ${{ needs.macos-deps.outputs.artifact_digest }}
@@ -1027,7 +1027,7 @@ jobs:
   macos:
     needs: macos-build
     if: ${{ github.event.inputs.only_cache != 'true' }}
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 360
     environment: macos-signing
     steps:
@@ -1403,7 +1403,7 @@ jobs:
         run: |
           desktop-file-validate out/FoxMes.AppDir/usr/share/applications/ing.foxtail.FoxMes.desktop
           appstreamcli validate --no-net out/FoxMes.AppDir/usr/share/metainfo/ing.foxtail.FoxMes.metainfo.xml
-          artifacts/linux/FoxMes-1.13.5-linux-x86_64.AppImage --appimage-extract >/dev/null
+          artifacts/linux/FoxMes-1.13.6-linux-x86_64.AppImage --appimage-extract >/dev/null
           ldd out/FoxMes.AppDir/usr/bin/FoxMes | tee /tmp/foxmes-ldd.txt
           ! grep -q 'not found' /tmp/foxmes-ldd.txt
       - name: Upload Linux packages

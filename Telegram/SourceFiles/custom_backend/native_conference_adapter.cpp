@@ -405,6 +405,19 @@ void Resolve(
 	return u"/conferences/%1%2"_q.arg(id).arg(tail);
 }
 
+[[nodiscard]] QString CameraJoinParams(const QByteArray &raw) {
+	if (qEnvironmentVariableIsSet("FOXMES_DISABLE_GROUP_CAMERA_ADAPTATION")) {
+		return QString::fromUtf8(raw);
+	}
+	const auto doc = QJsonDocument::fromJson(raw);
+	if (!doc.isObject()) {
+		return QString::fromUtf8(raw);
+	}
+	auto payload = doc.object();
+	payload.insert("camera-constraints", true);
+	return QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
+}
+
 void CreateConference(const Context &context, Reader &reader) {
 	const auto flags = reader.flags();
 	[[maybe_unused]] const auto randomId = reader.read<MTPint>();
@@ -419,7 +432,7 @@ void CreateConference(const Context &context, Reader &reader) {
 		const auto params = reader.read<MTPDataJSON>();
 		body.insert("public_key", Base64(KeyBytes(key)));
 		body.insert("block", Base64(block));
-		body.insert("params", QString::fromUtf8(params.c_dataJSON().vdata().v));
+		body.insert("params", CameraJoinParams(params.c_dataJSON().vdata().v));
 	}
 	if (!reader.ok()) {
 		context.answer.fail(u"REQUEST_PARSE_FAILED"_q);
@@ -456,7 +469,7 @@ void JoinConference(const Context &context, Reader &reader) {
 		context.answer.fail(u"REQUEST_PARSE_FAILED"_q);
 		return;
 	}
-	body.insert("params", QString::fromUtf8(params.c_dataJSON().vdata().v));
+	body.insert("params", CameraJoinParams(params.c_dataJSON().vdata().v));
 	const auto answer = context.answer;
 	Resolve(context, target, [=](qint64 id, qint64 accessHash) {
 		auto full = body;

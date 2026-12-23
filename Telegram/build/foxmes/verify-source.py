@@ -25,8 +25,8 @@ FORBIDDEN = (
     "krol44/FoxMes/releases",
 )
 
-PINNED_RUNNERS = ("windows-2025", "macos-15", "ubuntu-24.04")
-HOSTED_RUNNERS = ("windows-2025", "macos-15", "ubuntu-24.04")
+PINNED_RUNNERS = ("windows-2025", "macos-26", "ubuntu-24.04")
+HOSTED_RUNNERS = ("windows-2025", "macos-26", "ubuntu-24.04")
 
 OLD_RELEASE_WORKFLOWS = (
     "linux.yml",
@@ -214,9 +214,9 @@ def main() -> int:
     for line in (ROOT / "Telegram/build/version").read_text(encoding="utf-8").splitlines():
         key, value = line.split(maxsplit=1)
         version_values[key] = value
-    if version_values.get("AppVersion") != "1013005":
+    if version_values.get("AppVersion") != "1013006":
         failures.append("Telegram/build/version has an unexpected version code")
-    if version_values.get("AppVersionStr") != "1.13.5":
+    if version_values.get("AppVersionStr") != "1.13.6":
         failures.append("Telegram/build/version has an unexpected version string")
 
     startup_task = (

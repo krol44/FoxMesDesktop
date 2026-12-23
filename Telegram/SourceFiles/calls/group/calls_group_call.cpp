@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "calls/group/calls_group_call.h"
 
 #include "calls/group/calls_group_common.h"
+#include "custom_backend/group_camera.h"
 #include "calls/group/calls_group_messages.h"
 #include "calls/calls_instance.h"
 #include "main/session/session_show.h"
@@ -3179,6 +3180,9 @@ bool GroupCall::tryCreateController() {
 		descriptor.config.need_log = false;
 	}
 
+	if (CustomBackend::Enabled()) {
+		CustomBackend::ConfigureGroupCamera(descriptor);
+	}
 	LOG(("Call Info: Creating group instance"));
 	_instance = std::make_unique<tgcalls::GroupInstanceCustomImpl>(
 		std::move(descriptor));

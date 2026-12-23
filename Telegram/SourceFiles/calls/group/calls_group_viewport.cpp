@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/rhi/rhi_renderer.h"
 #endif
 #include "calls/group/calls_group_common.h"
+#include "custom_backend/group_camera.h"
 #include "calls/group/calls_group_call.h"
 #include "calls/group/calls_group_members_row.h"
 #include "media/view/media_view_pip.h"
@@ -862,13 +863,21 @@ void Viewport::setTileGeometry(not_null<VideoTile*> tile, QRect geometry) {
 		&& (ranges::count(_tiles, false, &VideoTile::hidden) > 1);
 	const auto forceFullQuality = videoStream()
 		|| (wide() && (tile.get() == _large));
-	const auto quality = forceThumbnailQuality
+	auto quality = forceThumbnailQuality
 		? VideoQuality::Thumbnail
 		: (forceFullQuality || min >= kMedium)
 		? VideoQuality::Full
 		: (min >= kSmall)
 		? VideoQuality::Medium
 		: VideoQuality::Thumbnail;
+	if (CustomBackend::Enabled()) {
+		CustomBackend::AdjustGroupCameraQuality(
+			endpoint.type,
+			videoStream(),
+			min,
+			widget()->devicePixelRatioF(),
+			quality);
+	}
 	if (tile->updateRequestedQuality(quality)) {
 		_qualityRequests.fire(VideoQualityRequest{
 			.endpoint = endpoint,

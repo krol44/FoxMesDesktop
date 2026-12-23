@@ -1233,15 +1233,16 @@
  private:
 --- a/tgcalls/group/GroupInstanceCustomImpl.cpp
 +++ b/tgcalls/group/GroupInstanceCustomImpl.cpp
-@@ -1,4 +1,7 @@
+@@ -1,4 +1,8 @@
 +#include "tgcalls/ScreenSharingMedia.h"
 +#include "tgcalls/VideoCodecPolicy.h"
  #include "GroupInstanceCustomImpl.h"
 +#include "GroupScreenSharingParams.h"
++#include "GroupCameraParams.h"
 
  #include <memory>
  #include <iomanip>
-@@ -75,10 +78,12 @@
+@@ -75,10 +79,12 @@
 
  #include "GroupJoinPayloadInternal.h"
  #include "FieldTrialsConfig.h"
@@ -1254,7 +1255,7 @@
  #include "common_video/h264/h264_bitstream_parser.h"
 
  namespace tgcalls {
-@@ -216,84 +221,34 @@ static int getH264LevelAssymetryAllowedPriority(std::string const &levelAssymetr
+@@ -216,84 +222,34 @@ static int getH264LevelAssymetryAllowedPriority(std::string const &levelAssymetr
      }
  }
 
@@ -1363,7 +1364,7 @@
  }
 
  static std::vector<OutgoingVideoFormat> assignPayloadTypes(std::vector<webrtc::SdpVideoFormat> const &formats) {
-@@ -304,17 +259,18 @@ static std::vector<OutgoingVideoFormat> assignPayloadTypes(std::vector<webrtc::S
+@@ -304,17 +260,18 @@ static std::vector<OutgoingVideoFormat> assignPayloadTypes(std::vector<webrtc::S
      constexpr int kFirstDynamicPayloadType = 100;
      constexpr int kLastDynamicPayloadType = 127;
 
@@ -1384,7 +1385,7 @@
          for (const auto &format : formats) {
              if (format.name != codecName) {
                  continue;
-@@ -1721,7 +1677,7 @@ public:
+@@ -1721,7 +1678,7 @@ public:
              outgoingVideoDescription->set_rtcp_reduced_size(true);
              outgoingVideoDescription->set_direction(webrtc::RtpTransceiverDirection::kRecvOnly);
              outgoingVideoDescription->set_codecs(codecs);
@@ -1393,7 +1394,7 @@
 
              cricket::StreamParams videoRecvStreamParams;
 
-@@ -1762,7 +1718,7 @@ public:
+@@ -1762,7 +1719,7 @@ public:
              incomingVideoDescription->set_rtcp_reduced_size(true);
              incomingVideoDescription->set_direction(webrtc::RtpTransceiverDirection::kSendOnly);
              incomingVideoDescription->set_codecs(codecs);
@@ -1402,16 +1403,17 @@
 
              incomingVideoDescription->AddStream(videoRecvStreamParams);
 
-@@ -2146,6 +2102,8 @@ public:
+@@ -2146,6 +2103,9 @@ public:
          });
 
++        _adaptiveCamera = descriptor.adaptiveCamera && _videoContentType == VideoContentType::Generic;
          if (_videoCapture) {
 +          _screenProfile = GetVideoCaptureAssumingSameThread(_videoCapture.get())->screenSharingProfile();
 +          _performance.reset(_screenProfile.fps, rtc::TimeMillis());
            assert(!_getVideoSource);
            _getVideoSource = videoCaptureToGetVideoSource(std::move(descriptor.videoCapture));
          }
-@@ -2192,6 +2150,9 @@ public:
+@@ -2192,6 +2152,9 @@ public:
 
          webrtc::field_trial::InitFieldTrialsFromString(
              "WebRTC-DataChannel-Dcsctp/Enabled/"
@@ -1421,7 +1423,7 @@
              "WebRTC-Audio-Allocation/min:32kbps,max:32kbps/"
              "WebRTC-Audio-OpusMinPacketLossRate/Enabled-1/"
              "WebRTC-TaskQueuePacer/Enabled/"
-@@ -2307,8 +2268,8 @@ public:
+@@ -2307,8 +2270,8 @@ public:
          peerConnectionFactoryDeps.audio_encoder_factory = webrtc::CreateAudioEncoderFactory<webrtc::AudioEncoderOpus, webrtc::AudioEncoderL16>();
          peerConnectionFactoryDeps.audio_decoder_factory = webrtc::CreateAudioDecoderFactory<webrtc::AudioDecoderOpus, webrtc::AudioDecoderL16>();
 
@@ -1432,10 +1434,13 @@
 
  #if USE_RNNOISE
          if (_audioLevelsUpdated && audioProcessor) {
-@@ -2324,9 +2285,10 @@ public:
+@@ -2324,9 +2287,13 @@ public:
          peerConnectionFactoryDeps.adm = _audioDeviceModule;
 
          _availableVideoFormats = filterSupportedVideoFormats(peerConnectionFactoryDeps.video_encoder_factory->GetSupportedFormats());
++        if (_adaptiveCamera && cameraLayerCount() != _outgoingVideoSsrcs.simulcastLayers.size()) {
++            generateSsrcs();
++        }
 +        _availableVideoReceiveFormats = filterSupportedVideoFormats(peerConnectionFactoryDeps.video_decoder_factory->GetSupportedFormats());
 
          _payloadTypeMapping.insert(std::make_pair(111, FrameTransformerPayloadType::Opus));
@@ -1444,7 +1449,7 @@
          for (const auto &it : tempVideoPayloadTypes) {
              if (it.videoCodec.name == cricket::kVp8CodecName) {
                  _payloadTypeMapping.insert(std::make_pair(it.videoCodec.id, FrameTransformerPayloadType::VP8));
-@@ -2352,6 +2314,7 @@ public:
+@@ -2352,6 +2319,7 @@ public:
              webrtc::CallConfig callConfig(_webrtcEnvironment, _threads->getNetworkThread());
              callConfig.neteq_factory = _netEqFactory.get();
              callConfig.audio_state = _channelManager->media_engine()->voice().GetAudioState();
@@ -1452,15 +1457,50 @@
              _call = peerConnectionFactoryDeps.media_factory->CreateCall(callConfig);
          });
 
-@@ -2414,7 +2377,73 @@ public:
+@@ -2414,7 +2382,108 @@ public:
          }, webrtc::TimeDelta::Millis(delayMs));
      }
 
++    size_t cameraLayerCount() const {
++        const auto h264 = std::any_of(_availableVideoFormats.begin(), _availableVideoFormats.end(), [](const auto &format) {
++            return format.name == cricket::kH264CodecName;
++        });
++        return h264 ? 3 : 1;
++    }
++
++    void updateCameraStats() {
++        if (!_getVideoSource || !_outgoingVideoChannel || _outgoingVideoSsrcs.simulcastLayers.empty()) return;
++        const auto now = rtc::TimeMillis();
++        if (now - _lastCameraSample < 950) return;
++        _lastCameraSample = now;
++        ScreenSharingStats stats;
++        _threads->getWorkerThread()->BlockingCall([&] {
++            stats = ReadOutgoingVideoStats(_outgoingVideoChannel->send_channel(), _statsAccumulator);
++            const auto network = _call->GetStats();
++            stats.availableBitrate = network.send_bandwidth_bps;
++            stats.rttMs = network.rtt_ms;
++            stats.pacerDelayMs = network.pacer_delay_ms;
++        });
++        const auto changed = _cameraPolicy.sample(stats.cpuLimited, stats.encodeUsagePercent, stats.fps);
++        if (changed) adjustVideoSendParams();
++        if (changed || now - _lastCameraLog >= 5000) {
++            _lastCameraLog = now;
++            RTC_LOG(LS_INFO) << "Group camera " << stats.codec << " " << stats.encoder
++                << " " << stats.width << "x" << stats.height << " fps=" << stats.fps
++                << " bps=" << stats.rtpBitrate << " target=" << stats.targetBitrate
++                << " available=" << stats.availableBitrate << " rtt=" << stats.rttMs
++                << " loss=" << stats.lossPercent << " qp=" << stats.averageQp
++                << " cpu=" << stats.encodeUsagePercent << " limitation=" << stats.limitation
++                << " requested=" << _outgoingVideoConstraint << " cpuHeight=" << _cameraPolicy.cpuHeight();
++        }
++    }
++
 +    void getScreenSharingStats(std::function<void(ScreenSharingStats)> completion) {
 +        completion(_screenSharingStats);
 +    }
 +
      void writeStateLogRecords() {
++        if (_adaptiveCamera) updateCameraStats();
 +        _screenSharingStats = {};
 +        _screenProbeState->screenLimit = (_videoContentType == VideoContentType::Screencast && _getVideoSource)
 +            ? _screenProfile.maxBitrate : 0;
@@ -1526,18 +1566,18 @@
          const auto weak = std::weak_ptr<GroupInstanceCustomInternal>(shared_from_this());
          _threads->getWorkerThread()->PostTask([weak]() {
              auto strong = weak.lock();
-@@ -2485,7 +2514,9 @@ public:
+@@ -2485,7 +2554,9 @@ public:
              videoOptions.is_screencast = true;
              #endif
          }
 -        _outgoingVideoChannel = _channelManager->CreateVideoChannel(_call.get(), cricket::MediaConfig(), "1", false, GroupNetworkManager::getDefaulCryptoOptions(), videoOptions, _videoBitrateAllocatorFactory.get());
 +        cricket::MediaConfig mediaConfig;
-+        mediaConfig.video.periodic_alr_bandwidth_probing = (_videoContentType == VideoContentType::Screencast);
++        mediaConfig.video.periodic_alr_bandwidth_probing = _adaptiveCamera || (_videoContentType == VideoContentType::Screencast);
 +        _outgoingVideoChannel = _channelManager->CreateVideoChannel(_call.get(), mediaConfig, "1", false, GroupNetworkManager::getDefaulCryptoOptions(), videoOptions, _videoBitrateAllocatorFactory.get());
          _threads->getNetworkThread()->BlockingCall([&]() {
              _outgoingVideoChannel->SetRtpTransport(_rtpTransport);
          });
-@@ -2540,7 +2571,10 @@ public:
+@@ -2540,7 +2611,10 @@ public:
              outgoingVideoCodecs.push_back(_selectedPayloadType->rtxCodec.value());
          }
          outgoingVideoDescription->set_codecs(outgoingVideoCodecs);
@@ -1545,11 +1585,11 @@
 +        outgoingVideoDescription->set_bandwidth(
 +            _videoContentType == VideoContentType::Screencast
 +                ? 50000000
-+                : 1300000);
++                : (_adaptiveCamera ? 3000000 : 1300000));
          outgoingVideoDescription->AddStream(videoSendStreamParams);
 
          auto incomingVideoDescription = std::make_unique<cricket::VideoContentDescription>();
-@@ -2551,12 +2585,21 @@ public:
+@@ -2551,12 +2625,21 @@ public:
          incomingVideoDescription->set_rtcp_reduced_size(true);
          incomingVideoDescription->set_direction(webrtc::RtpTransceiverDirection::kRecvOnly);
          incomingVideoDescription->set_codecs(outgoingVideoCodecs);
@@ -1557,7 +1597,7 @@
 +        incomingVideoDescription->set_bandwidth(
 +            _videoContentType == VideoContentType::Screencast
 +                ? 50000000
-+                : 1300000);
++                : (_adaptiveCamera ? 3000000 : 1300000));
 
 +        bool configured = false;
          _threads->getWorkerThread()->BlockingCall([&]() {
@@ -1574,7 +1614,7 @@
              _outgoingVideoChannel->SetPayloadTypeDemuxingEnabled(false);
 
              if (_e2eEncryptDecrypt) {
-@@ -2566,6 +2609,10 @@ public:
+@@ -2566,6 +2649,10 @@ public:
              }
          });
 
@@ -1585,7 +1625,7 @@
          adjustVideoSendParams();
          updateVideoSend();
      }
-@@ -2578,44 +2625,27 @@ public:
+@@ -2578,44 +2665,61 @@ public:
          if (_videoContentType == VideoContentType::Screencast) {
              _threads->getWorkerThread()->BlockingCall([this]() {
                  webrtc::RtpParameters rtpParameters = _outgoingVideoChannel->send_channel()->GetRtpSendParameters(_outgoingVideoSsrcs.simulcastLayers[0].ssrc);
@@ -1641,10 +1681,44 @@
              _threads->getWorkerThread()->BlockingCall([this]() {
                  webrtc::RtpParameters rtpParameters = _outgoingVideoChannel->send_channel()->GetRtpSendParameters(_outgoingVideoSsrcs.simulcastLayers[0].ssrc);
 +                if (rtpParameters.encodings.empty()) return;
++                if (_adaptiveCamera) {
++                    auto channel = _outgoingVideoChannel->send_channel();
++                    const auto ssrc = _outgoingVideoSsrcs.simulcastLayers.front().ssrc;
++                    const auto h264 = _selectedPayloadType && _selectedPayloadType->videoCodec.name == cricket::kH264CodecName;
++                    for (size_t i = 0; i != rtpParameters.encodings.size(); ++i) {
++                        auto &encoding = rtpParameters.encodings[i];
++                        const auto profile = _cameraPolicy.encoding(h264, rtpParameters.encodings.size(), i,
++                            _outgoingVideoConstraint, _cameraConstraintsReceived);
++                        encoding.active = profile.active;
++                        encoding.scale_resolution_down_by.reset();
++                        encoding.requested_resolution = webrtc::Resolution{profile.height * 16 / 9, profile.height};
++                        encoding.min_bitrate_bps = profile.minBitrate;
++                        encoding.max_bitrate_bps = profile.maxBitrate;
++                        encoding.max_framerate = profile.fps;
++                        if (!h264) encoding.scalability_mode = "L1T1";
++                    }
++                    const auto result = channel->SetRtpSendParameters(ssrc, rtpParameters);
++                    if (result.ok()) return;
++                    RTC_LOG(LS_WARNING) << "Group camera default resolution fallback: " << result.message();
++                    auto fallback = channel->GetRtpSendParameters(ssrc);
++                    for (size_t i = 0; i < fallback.encodings.size(); ++i) {
++                        auto &encoding = fallback.encodings[i];
++                        const auto profile = _cameraPolicy.encoding(h264, fallback.encodings.size(), i,
++                            _outgoingVideoConstraint, _cameraConstraintsReceived);
++                        encoding.active = profile.active;
++                        encoding.max_bitrate_bps = std::min(profile.maxBitrate, 1050000);
++                        encoding.scale_resolution_down_by.reset();
++                        encoding.requested_resolution.reset();
++                    }
++                    if (!channel->SetRtpSendParameters(ssrc, fallback).ok()) {
++                        RTC_LOG(LS_WARNING) << "Group camera fallback rejected";
++                    }
++                    return;
++                }
                  if (rtpParameters.encodings.size() == 3) {
                      for (int i = 0; i < (int)rtpParameters.encodings.size(); i++) {
                          if (i == 0) {
-@@ -2666,10 +2696,15 @@ public:
+@@ -2666,10 +2770,15 @@ public:
              _outgoingVideoChannel->Enable(false);
          }
          _threads->getWorkerThread()->BlockingCall([this, videoSource]() {
@@ -1664,7 +1738,7 @@
              }
          });
      }
-@@ -3118,7 +3153,7 @@ public:
+@@ -3118,7 +3227,7 @@ public:
              std::string codecName;
              switch (name) {
              case VideoCodecName::VP8: {
@@ -1673,7 +1747,7 @@
                  break;
              }
              case VideoCodecName::VP9: {
-@@ -3138,8 +3173,7 @@ public:
+@@ -3138,8 +3247,7 @@ public:
              }
          }
          std::vector<std::string> defaultCodecPriorities = {
@@ -1683,7 +1757,7 @@
          };
 
          bool enableH264 = false;
-@@ -3164,7 +3198,13 @@ public:
+@@ -3164,7 +3272,13 @@ public:
                  break;
              }
              for (const auto &payloadType : _availablePayloadTypes) {
@@ -1698,7 +1772,7 @@
                      _selectedPayloadType = payloadType;
                      break;
                  }
-@@ -3199,10 +3239,14 @@ public:
+@@ -3199,10 +3313,14 @@ public:
          if (_getVideoSource) {
              preferences.min_bitrate_bps = _minOutgoingVideoBitrateKbit * 1024;
              if (resetStartBitrate) {
@@ -1707,18 +1781,23 @@
 +                    preferences.min_bitrate_bps,
 +                    (_videoContentType == VideoContentType::Screencast)
 +                        ? _screenProfile.startBitrate
-+                        : 400000);
++                        : (_adaptiveCamera ? 1200000 : 400000));
              }
              if (_videoContentType == VideoContentType::Screencast) {
 -                preferences.max_bitrate_bps = std::max(preferences.min_bitrate_bps, (1020 + 32) * 1000);
 +                preferences.max_bitrate_bps = std::max(preferences.min_bitrate_bps, _screenProfile.maxBitrate);
              } else {
-                 preferences.max_bitrate_bps = std::max(preferences.min_bitrate_bps, (1020 + 32) * 1000);
+-                preferences.max_bitrate_bps = std::max(preferences.min_bitrate_bps, (1020 + 32) * 1000);
++                preferences.max_bitrate_bps = std::max(preferences.min_bitrate_bps, _adaptiveCamera ? 3200000 : (1020 + 32) * 1000);
              }
-@@ -3370,13 +3414,16 @@ public:
+@@ -3370,13 +3488,20 @@ public:
                          const auto idealHeight = videoConstraints->second.object_items().find("idealHeight");
                          if (idealHeight != videoConstraints->second.object_items().end() && idealHeight->second.is_number()) {
                              int outgoingVideoConstraint = idealHeight->second.int_value();
++                            if (_adaptiveCamera && !_cameraConstraintsReceived) {
++                                _cameraConstraintsReceived = true;
++                                if (_outgoingVideoConstraint == outgoingVideoConstraint) adjustVideoSendParams();
++                            }
 +                            if (_pendingOutgoingVideoConstraint != -1
 +                                && _pendingOutgoingVideoConstraint == outgoingVideoConstraint) {
 +                                return;
@@ -1735,7 +1814,7 @@
                                      const auto weak = std::weak_ptr<GroupInstanceCustomInternal>(shared_from_this());
                                      _threads->getMediaThread()->PostDelayedTask([weak, requestId]() {
                                          auto strong = weak.lock();
-@@ -3392,8 +3439,6 @@ public:
+@@ -3392,8 +3517,6 @@ public:
                                          }
                                      }, webrtc::TimeDelta::Millis(2000));
                                  } else {
@@ -1744,7 +1823,7 @@
                                      _outgoingVideoConstraint = outgoingVideoConstraint;
                                      adjustVideoSendParams();
                                  }
-@@ -3728,7 +3773,8 @@ public:
+@@ -3728,7 +3851,15 @@ public:
          if (_isConference) {
              numVideoSimulcastLayers = 1;
          } else if (_videoContentType == VideoContentType::Screencast) {
@@ -1752,15 +1831,23 @@
 +            // Present one live full-resolution stream, never an inactive SIM layer.
 +            numVideoSimulcastLayers = 1;
          }
++        if (_adaptiveCamera) {
++            _cameraConstraintsReceived = false;
++            _outgoingVideoConstraint = 720;
++            _pendingOutgoingVideoConstraint = -1;
++            ++_pendingOutgoingVideoConstraintRequestId;
++            numVideoSimulcastLayers = int(cameraLayerCount());
++        }
          _outgoingVideoSsrcs.simulcastLayers.clear();
          for (int layerIndex = 0; layerIndex < numVideoSimulcastLayers; layerIndex++) {
-@@ -3812,8 +3858,32 @@ public:
+@@ -3812,8 +3943,33 @@ public:
      }
 
      void setVideoCapture(std::shared_ptr<VideoCaptureInterface> videoCapture, bool isInitializing) {
 +        const auto resetScreen = bool(_getVideoSource) && bool(videoCapture)
 +            && !isInitializing && _videoContentType == VideoContentType::Screencast;
          _videoCapture = videoCapture;
++        if (_adaptiveCamera) _cameraPolicy = GroupCameraPolicy();
 +        ++_captureStatsGeneration;
 +        _captureStats = {};
 +        _captureStatsTime = 0;
@@ -1787,7 +1874,7 @@
      }
 
      void setAudioOutputDevice(const std::string &id) {
-@@ -3935,7 +4005,7 @@ public:
+@@ -3935,7 +4091,7 @@ public:
              _call.get(),
              _rtpTransport,
              _uniqueRandomIdGenerator.get(),
@@ -1796,7 +1883,7 @@
              _sharedVideoInformation.value(),
              123456,
              int64_t(),
-@@ -4181,7 +4251,7 @@ public:
+@@ -4181,7 +4337,7 @@ public:
              _call.get(),
              _rtpTransport,
              _uniqueRandomIdGenerator.get(),
@@ -1805,7 +1892,7 @@
              _sharedVideoInformation.value(),
              audioSsrc,
              userId,
-@@ -4397,7 +4467,8 @@ private:
+@@ -4397,7 +4553,8 @@ private:
              if (const auto result = check(_createAudioDeviceModule(&_webrtcEnvironment.task_queue_factory()))) {
                  return result;
              }
@@ -1815,10 +1902,15 @@
              FakeAudioDeviceModule::Options options;
              options.num_channels = 1;
              return check(FakeAudioDeviceModule::Creator(nullptr, _externalAudioRecorder, options)(&_webrtcEnvironment.task_queue_factory()));
-@@ -4421,6 +4492,15 @@ private:
+@@ -4421,6 +4578,20 @@ private:
      std::function<std::shared_ptr<BroadcastPartTask>(std::function<void(int64_t)>)> _requestCurrentTime;
      std::function<std::shared_ptr<BroadcastPartTask>(int64_t, int64_t, std::function<void(BroadcastPart &&)>)> _requestAudioBroadcastPart;
      std::function<std::shared_ptr<BroadcastPartTask>(int64_t, int64_t, int32_t, VideoChannelDescription::Quality, std::function<void(BroadcastPart &&)>)> _requestVideoBroadcastPart;
++    bool _adaptiveCamera = false;
++    bool _cameraConstraintsReceived = false;
++    GroupCameraPolicy _cameraPolicy;
++    int64_t _lastCameraSample = 0;
++    int64_t _lastCameraLog = 0;
 +    ScreenSharingProfile _screenProfile = ScreenSharingProfileForQuality(0);
 +    ScreenSharingStats _screenSharingStats;
 +    VideoQualityRecovery _recovery;
@@ -1831,7 +1923,7 @@
      std::shared_ptr<VideoCaptureInterface> _videoCapture;
      std::shared_ptr<VideoSinkImpl> _videoCaptureSink;
      std::function<webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface>()> _getVideoSource;
-@@ -4446,6 +4526,8 @@ private:
+@@ -4446,6 +4617,8 @@ private:
      std::unique_ptr<webrtc::RtcEventLogNull> _eventLog;
      webrtc::Environment _webrtcEnvironment;
      std::unique_ptr<webrtc::NetEqFactory> _netEqFactory;
@@ -1840,7 +1932,7 @@
      std::unique_ptr<webrtc::Call> _call;
      webrtc::LocalAudioSinkAdapter _audioSource;
      std::shared_ptr<AudioDeviceDataObserverShared> _audioDeviceDataObserverShared;
-@@ -4460,6 +4542,7 @@ private:
+@@ -4460,6 +4633,7 @@ private:
      uint32_t _outgoingAudioSsrc = 0;
 
      std::vector<webrtc::SdpVideoFormat> _availableVideoFormats;
@@ -1848,7 +1940,7 @@
      std::vector<OutgoingVideoFormat> _availablePayloadTypes;
      absl::optional<OutgoingVideoFormat> _selectedPayloadType;
 
-@@ -4708,3 +4791,11 @@ std::vector<GroupInstanceInterface::AudioDevice> GroupInstanceInterface::getAudi
+@@ -4708,3 +4882,11 @@ std::vector<GroupInstanceInterface::AudioDevice> GroupInstanceInterface::getAudi
  }
 
  } // namespace tgcalls
@@ -5456,5 +5548,78 @@
 -	std::shared_ptr<rtc::VideoBroadcaster> _broadcaster;
 +	std::shared_ptr<DesktopVideoFrameAdapter> _broadcaster;
 
+ };
+
+--- /dev/null
++++ b/tgcalls/group/GroupCameraParams.h
+@@ -0,0 +1,60 @@
++#pragma once
++
++#include <algorithm>
++#include <cstddef>
++
++namespace tgcalls {
++
++struct GroupCameraEncoding {
++    bool active;
++    int height;
++    int minBitrate;
++    int maxBitrate;
++    int fps;
++};
++
++class GroupCameraPolicy {
++public:
++    GroupCameraEncoding encoding(bool h264, std::size_t count, std::size_t index, int request,
++            bool adaptiveReceiver = true) const {
++        const auto simulcast = h264 && (count == 2 || count == 3);
++        const auto height = simulcast ? (720 >> (count - index - 1)) : _cpuHeight;
++        const auto demand = simulcast && !adaptiveReceiver
++            ? request : std::min(request, _cpuHeight);
++        const auto active = simulcast
++            ? demand >= height || (index == 0 && demand > 0)
++            : index == 0 && demand > 0;
++        if (height == 180) return { active, 180, 40000, 150000, 15 };
++        if (height == 360) return { active, 360, 100000, 500000, 30 };
++        return { active, 720, 300000, 2300000, 30 };
++    }
++
++    bool sample(bool cpuLimited, int usage, int fps) {
++        const auto previous = _cpuHeight;
++        if (cpuLimited || usage >= 90) {
++            _healthy = 0;
++            if (++_overload >= 3) {
++                _cpuHeight = std::max(180, _cpuHeight / 2);
++                _overload = 0;
++            }
++        } else {
++            _overload = 0;
++            if (fps <= 0 || usage >= 75) {
++                _healthy = 0;
++            } else if (++_healthy >= 10) {
++                _cpuHeight = std::min(720, _cpuHeight * 2);
++                _healthy = 0;
++            }
++        }
++        return previous != _cpuHeight;
++    }
++
++    int cpuHeight() const { return _cpuHeight; }
++
++private:
++    int _cpuHeight = 720;
++    int _overload = 0;
++    int _healthy = 0;
++};
++
++}
+--- a/tgcalls/group/GroupInstanceImpl.h
++++ b/tgcalls/group/GroupInstanceImpl.h
+@@ -187,6 +187,7 @@
+     std::function<void(std::string const &)> dataChannelMessageReceived;
+     std::function<void(bool)> onMutedSpeechActivityDetected;
+     std::function<std::vector<uint8_t>(std::vector<uint8_t> const &, int64_t, bool, int32_t)> e2eEncryptDecrypt;
+     bool isConference{false};
++    bool adaptiveCamera{false};
  };
 
