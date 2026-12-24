@@ -38,8 +38,39 @@ struct State final {
     std::vector<DocumentId> recentUsage;
 
     base::flat_map<DocumentId, QString> emojiByDocumentId;
+    base::flat_map<DocumentId, QString> standardEmojiById;
+    base::flat_map<QString, DocumentId> standardIdByBare;
     rpl::event_stream<> catalogChanged;
 };
+
+[[nodiscard]] QString BareEmoji(QString value) {
+    return value.remove(QChar(0xFE0F)).trimmed();
+}
+
+[[nodiscard]] QString CanonicalStandardEmoji(const QString &value) {
+    if (const auto emoji = Ui::Emoji::Find(value)) {
+        return emoji->id();
+    }
+    const auto bare = BareEmoji(value);
+    if (const auto emoji = Ui::Emoji::Find(bare)) {
+        return emoji->id();
+    }
+    return value.trimmed();
+}
+
+void RememberStandardMapping(State &state, DocumentId id, const QString &emoji) {
+    if (!id || emoji.isEmpty()) {
+        return;
+    }
+    const auto canonical = CanonicalStandardEmoji(emoji);
+    const auto bare = BareEmoji(canonical);
+    if (canonical.isEmpty() || bare.isEmpty()) {
+        return;
+    }
+    state.standardEmojiById[id] = canonical;
+    state.standardIdByBare.emplace(bare, id);
+    state.emojiByDocumentId[id] = canonical;
+}
 
 base::flat_map<not_null<Main::Session*>, std::unique_ptr<State>> &States() {
     static auto value = base::flat_map<
@@ -128,11 +159,13 @@ void DispatchFavorite(not_null<Main::Session*> session) {
 struct Aggregate final {
     int count = 0;
     bool chosen = false;
+    QString standardEmoji;
     QVector<qint64> recentUserIds;
     QVector<qint64> unreadUserIds;
 };
 
 QVector<MTPReactionCount> BuildCounts(
+        Main::Session *session,
         const QHash<DocumentId, Aggregate> &aggregates,
         const QVector<DocumentId> &order) {
     auto result = QVector<MTPReactionCount>();
@@ -147,13 +180,14 @@ QVector<MTPReactionCount> BuildCounts(
         result.push_back(MTP_reactionCount(
             MTP_flags(flags),
             i->chosen ? MTP_int(++chosenOrder) : MTPint(),
-            Data::ReactionToMTP(Data::ReactionId{ emojiId }),
+            Data::ReactionToMTP(ReactionIdFor(session, emojiId, i->standardEmoji)),
             MTP_int(i->count)));
     }
     return result;
 }
 
 QVector<MTPMessagePeerReaction> BuildRecent(
+        Main::Session *session,
         const QHash<DocumentId, Aggregate> &aggregates,
         const QVector<DocumentId> &order,
         qint64 myUserId) {
@@ -186,13 +220,14 @@ QVector<MTPMessagePeerReaction> BuildRecent(
                 MTP_flags(flags),
                 peerToMTP(peerFromUser(UserId(userId))),
                 MTP_int(now),
-                Data::ReactionToMTP(Data::ReactionId{ emojiId })));
+                Data::ReactionToMTP(ReactionIdFor(session, emojiId, i->standardEmoji))));
         }
     }
     return result;
 }
 
 QPair<QHash<DocumentId, Aggregate>, QVector<DocumentId>> Normalize(
+        Main::Session *session,
         const QJsonArray &reactions,
         qint64 myUserId) {
     auto aggregates = QHash<DocumentId, Aggregate>();
@@ -208,6 +243,15 @@ QPair<QHash<DocumentId, Aggregate>, QVector<DocumentId>> Normalize(
             order.push_back(emojiId);
         }
         auto &aggregate = aggregates[emojiId];
+        if (object.value("standard").toBool()) {
+            const auto emoji = object.value("emoji").toString();
+            if (!emoji.isEmpty()) {
+                aggregate.standardEmoji = emoji;
+                if (session) {
+                    RememberStandardMapping(StateFor(session), emojiId, emoji);
+                }
+            }
+        }
         const auto explicitCount = object.value("count").toInt();
         aggregate.count += (explicitCount > 0) ? explicitCount : 1;
         aggregate.chosen = aggregate.chosen
@@ -234,12 +278,12 @@ QPair<QHash<DocumentId, Aggregate>, QVector<DocumentId>> Normalize(
 } // namespace
 
 MTPMessageReactions Build(
-        Main::Session* /*session*/,
+        Main::Session *session,
         const QJsonArray &reactions,
         qint64 myUserId) {
-    const auto normalized = Normalize(reactions, myUserId);
-    const auto counts = BuildCounts(normalized.first, normalized.second);
-    const auto recent = BuildRecent(normalized.first, normalized.second, myUserId);
+    const auto normalized = Normalize(session, reactions, myUserId);
+    const auto counts = BuildCounts(session, normalized.first, normalized.second);
+    const auto recent = BuildRecent(session, normalized.first, normalized.second, myUserId);
     using Flag = MTPDmessageReactions::Flag;
     using Flags = base::flags<Flag>;
     const auto anonymous = ranges::any_of(reactions, [](const QJsonValue &v) {
@@ -260,6 +304,73 @@ MTPMessageReactions Build(
         MTPVector<MTPMessageReactor>());
 }
 
+void RegisterStandardEmojis(
+        not_null<Main::Session*> session,
+        const std::vector<std::pair<DocumentId, QString>> &items) {
+    auto &state = StateFor(session);
+    for (const auto &[id, emoji] : items) {
+        RememberStandardMapping(state, id, emoji);
+    }
+}
+
+Data::ReactionId ReactionIdFor(
+        Main::Session *session,
+        DocumentId emojiId,
+        const QString &standardEmoji) {
+    if (!emojiId) {
+        return Data::ReactionId();
+    }
+    if (!standardEmoji.isEmpty()) {
+        return Data::ReactionId{ CanonicalStandardEmoji(standardEmoji) };
+    }
+    if (const auto state = FindState(session)) {
+        if (const auto i = state->standardEmojiById.find(emojiId)
+            ; i != state->standardEmojiById.end()) {
+            return Data::ReactionId{ i->second };
+        }
+    }
+    return Data::ReactionId{ emojiId };
+}
+
+DocumentId CatalogIdFor(
+        Main::Session *session,
+        const Data::ReactionId &id) {
+    if (const auto customId = id.custom()) {
+        return customId;
+    }
+    const auto emoji = id.emoji();
+    if (emoji.isEmpty()) {
+        return 0;
+    }
+    const auto state = FindState(session);
+    if (!state) {
+        return 0;
+    }
+    const auto bare = BareEmoji(emoji);
+    if (const auto i = state->standardIdByBare.find(bare)
+        ; i != state->standardIdByBare.end()) {
+        return i->second;
+    }
+    return 0;
+}
+
+DocumentId CatalogIdFor(
+        Main::Session *session,
+        const MTPReaction &reaction) {
+    if (reaction.type() == mtpc_reactionCustomEmoji) {
+        return DocumentId(reaction.c_reactionCustomEmoji().vdocument_id().v);
+    } else if (reaction.type() == mtpc_reactionEmoji) {
+        return CatalogIdFor(
+            session,
+            Data::ReactionId{ qs(reaction.c_reactionEmoji().vemoticon()) });
+    }
+    return 0;
+}
+
+MTPReaction ToMTP(Main::Session *session, DocumentId emojiId) {
+    return Data::ReactionToMTP(ReactionIdFor(session, emojiId));
+}
+
 void SetAvailableCatalog(
         not_null<Main::Session*> session,
         const std::vector<CatalogItem> &items) {
@@ -274,6 +385,9 @@ void SetAvailableCatalog(
     auto &state = StateFor(session);
     for (const auto &entry : entries) {
         state.emojiByDocumentId[entry.id] = entry.emoji;
+        if (entry.standard) {
+            RememberStandardMapping(state, entry.id, entry.emoji);
+        }
     }
     state.catalog = std::move(entries);
     state.catalogChanged.fire({});
@@ -303,6 +417,13 @@ void SetMaxSelectedReactions(not_null<Main::Session*> session, int value) {
 std::vector<Data::Reaction> BuildAvailableReactions(
 		not_null<Main::Session*> session) {
 	auto &state = StateFor(session);
+	auto effectsByBare = base::flat_map<QString, DocumentData*>();
+	for (const auto &[emoji, effectDoc] : StickerSets::ReactionEffectsByEmoji(session)) {
+		const auto bare = BareEmoji(emoji);
+		if (!bare.isEmpty()) {
+			effectsByBare.emplace(bare, effectDoc.get());
+		}
+	}
 	auto result = std::vector<Data::Reaction>();
 	result.reserve(state.catalog.size());
 	for (const auto &entry : state.catalog) {
@@ -310,13 +431,52 @@ std::vector<Data::Reaction> BuildAvailableReactions(
 			continue;
 		}
 		const auto icon = StickerSets::Register(session, entry);
-		result.push_back(Data::Reaction{
-			.id = Data::ReactionId{ entry.id },
-			.title = entry.emoji,
-			.appearAnimation = icon,
-			.selectAnimation = icon,
-			.active = true,
-		});
+		if (entry.standard) {
+			const auto canonical = CanonicalStandardEmoji(entry.emoji);
+			const auto bare = BareEmoji(canonical);
+			const auto effIt = effectsByBare.find(bare);
+			const auto appear = entry.appearAnimation
+				? StickerSets::RegisterReactionSlot(
+					session,
+					*entry.appearAnimation,
+					StickerSets::ReactionSlot::Appear)
+				: icon;
+			const auto select = entry.selectAnimation
+				? StickerSets::RegisterReactionSlot(
+					session,
+					*entry.selectAnimation,
+					StickerSets::ReactionSlot::Select)
+				: icon;
+			const auto center = entry.centerIcon
+				? StickerSets::RegisterReactionSlot(
+					session,
+					*entry.centerIcon,
+					StickerSets::ReactionSlot::Center).get()
+				: nullptr;
+			const auto around = entry.aroundAnimation
+				? StickerSets::RegisterReactionSlot(
+					session,
+					*entry.aroundAnimation,
+					StickerSets::ReactionSlot::Around).get()
+				: ((effIt != effectsByBare.end()) ? effIt->second : nullptr);
+			result.push_back(Data::Reaction{
+				.id = Data::ReactionId{ canonical },
+				.title = canonical,
+				.appearAnimation = appear,
+				.selectAnimation = select,
+				.centerIcon = center,
+				.aroundAnimation = around,
+				.active = true,
+			});
+		} else {
+			result.push_back(Data::Reaction{
+				.id = Data::ReactionId{ entry.id },
+				.title = entry.emoji,
+				.appearAnimation = icon,
+				.selectAnimation = icon,
+				.active = true,
+			});
+		}
 	}
 	return result;
 }
@@ -345,11 +505,63 @@ void ApplyDefault(
 		self._available.clear();
 		self._active.reserve(list.size());
 		self._available.reserve(list.size());
+		auto availableIds = base::flat_set<Data::ReactionId>();
 		for (const auto &reaction : list) {
+			availableIds.emplace(reaction.id);
 			self._available.push_back(reaction);
 			self._active.push_back(reaction);
 			toCache(reaction.appearAnimation);
 			toCache(reaction.selectAnimation);
+			toCache(reaction.centerIcon);
+			toCache(reaction.aroundAnimation);
+		}
+		auto effectsByBare = base::flat_map<QString, not_null<DocumentData*>>();
+		for (const auto &[emoji, effectDoc] : StickerSets::ReactionEffectsByEmoji(session)) {
+			const auto bare = BareEmoji(emoji);
+			if (!bare.isEmpty()) {
+				effectsByBare.emplace(bare, effectDoc);
+			}
+			toCache(effectDoc);
+		}
+		for (const auto &[emoji, animDoc] : StickerSets::AnimatedEmojiDocuments(session)) {
+			const auto canonical = CanonicalStandardEmoji(emoji);
+			const auto rid = Data::ReactionId{ canonical };
+			if (canonical.isEmpty() || !availableIds.emplace(rid).second) {
+				continue;
+			}
+			const auto bare = BareEmoji(canonical);
+			const auto effIt = effectsByBare.find(bare);
+			self._available.push_back(Data::Reaction{
+				.id = rid,
+				.title = canonical,
+				.appearAnimation = animDoc,
+				.selectAnimation = animDoc,
+				.aroundAnimation = (effIt != effectsByBare.end())
+					? effIt->second.get()
+					: nullptr,
+				.active = false,
+			});
+		}
+		for (const auto &[bare, effectDoc] : effectsByBare) {
+			const auto addEffectVariant = [&](const QString &key) {
+				if (key.isEmpty()) {
+					return;
+				}
+				const auto rid = Data::ReactionId{ key };
+				if (!availableIds.emplace(rid).second) {
+					return;
+				}
+				self._available.push_back(Data::Reaction{
+					.id = rid,
+					.title = key,
+					.appearAnimation = effectDoc,
+					.selectAnimation = effectDoc,
+					.aroundAnimation = effectDoc.get(),
+					.active = false,
+				});
+			};
+			addEffectVariant(bare);
+			addEffectVariant(bare + QChar(0xFE0F));
 		}
 		const auto resolveUsage = [&](
 				const std::vector<DocumentId> &usage,
@@ -360,7 +572,7 @@ void ApplyDefault(
 			ids.reserve(usage.size());
 			into.reserve(usage.size());
 			for (const auto emojiId : usage) {
-				const auto wanted = Data::ReactionId{ emojiId };
+				const auto wanted = ReactionIdFor(session, emojiId);
 				for (const auto &reaction : list) {
 					if (reaction.id == wanted) {
 						ids.push_back(reaction.id);
@@ -378,6 +590,10 @@ void ApplyDefault(
 			self._waitingForReactions = false;
 			self.resolveReactionImages();
 		}
+		if (self._genericAnimations.empty()) {
+			self.requestGeneric();
+		}
+		self.refreshEffects();
 		self._defaultUpdated.fire({});
 		self._topUpdated.fire({});
 		self._recentUpdated.fire({});
@@ -389,7 +605,7 @@ void ApplyFavorite(not_null<Main::Session*> session) {
     if (!state || !state->reactions) return;
     auto &reactions = *state->reactions;
     const auto id = EffectiveFavorite(*state);
-    reactions.applyFavorite(id ? Data::ReactionId{ id } : Data::ReactionId());
+    reactions.applyFavorite(id ? ReactionIdFor(session, id) : Data::ReactionId());
     reactions._favorite = reactions.resolveById(reactions._favoriteId);
     reactions._favoriteUpdated.fire({});
 }
@@ -435,19 +651,130 @@ void BindFavorite(not_null<Main::Session*> session, not_null<Data::Reactions*> r
 }
 
 bool Intercepts(const MTP::details::SerializedRequest &request) {
-    return Mtp::RequestType(request) == mtpc_messages_setDefaultReaction;
+    const auto type = Mtp::RequestType(request);
+    if (type == mtpc_messages_setDefaultReaction) {
+        return true;
+    }
+    if (type != mtpc_messages_setTyping) {
+        return false;
+    }
+    auto reader = Mtp::Reader(request);
+    const auto flags = reader.flags();
+    (void)reader.read<MTPInputPeer>();
+    if (flags & (1 << 0)) {
+        (void)reader.read<MTPint>();
+    }
+    const auto action = reader.read<MTPSendMessageAction>();
+    return reader.ok()
+        && ((action.type() == mtpc_sendMessageEmojiInteraction)
+            || (action.type() == mtpc_sendMessageEmojiInteractionSeen));
 }
 
 void Intercept(not_null<MTP::Instance*> instance, mtpRequestId requestId, const MTP::details::SerializedRequest &request) {
     const auto answer = Mtp::Answer(instance, requestId);
+    const auto type = Mtp::RequestType(request);
     auto reader = Mtp::Reader(request);
+    if (type == mtpc_messages_setTyping) {
+        const auto flags = reader.flags();
+        const auto inputPeer = reader.read<MTPInputPeer>();
+        if (flags & (1 << 0)) {
+            (void)reader.read<MTPint>();
+        }
+        const auto action = reader.read<MTPSendMessageAction>();
+        if (!reader.ok()) {
+            answer.done(MTP_boolTrue());
+            return;
+        }
+        auto peerId = PeerId(0);
+        auto isSelfPeer = false;
+        switch (inputPeer.type()) {
+        case mtpc_inputPeerUser:
+            peerId = peerFromUser(inputPeer.c_inputPeerUser().vuser_id().v);
+            break;
+        case mtpc_inputPeerSelf:
+            isSelfPeer = true;
+            break;
+        case mtpc_inputPeerChat:
+            peerId = peerFromChat(inputPeer.c_inputPeerChat().vchat_id().v);
+            break;
+        case mtpc_inputPeerChannel:
+            peerId = peerFromChannel(inputPeer.c_inputPeerChannel().vchannel_id().v);
+            break;
+        }
+        const auto isInteraction = (action.type() == mtpc_sendMessageEmojiInteraction);
+        auto emoji = QString();
+        auto messageId = qint64(0);
+        auto bunch = QByteArray();
+        if (isInteraction) {
+            const auto &data = action.c_sendMessageEmojiInteraction();
+            emoji = qs(data.vemoticon());
+            messageId = data.vmsg_id().v;
+            bunch = data.vinteraction().c_dataJSON().vdata().v;
+        } else if (action.type() == mtpc_sendMessageEmojiInteractionSeen) {
+            emoji = qs(action.c_sendMessageEmojiInteractionSeen().vemoticon());
+        }
+        crl::on_main([
+            instance = QPointer<MTP::Instance>(instance.get()),
+            answer,
+            peerId,
+            isSelfPeer,
+            isInteraction,
+            emoji,
+            messageId,
+            bunch
+        ] {
+            if (!instance) {
+                return;
+            }
+            const auto session = Mtp::SessionFor(instance.data());
+            const auto bridge = session ? BridgeFor(session) : nullptr;
+            if (session && bridge && !emoji.isEmpty()) {
+                const auto resolvedPeer = isSelfPeer ? session->userPeerId() : peerId;
+                const auto history = resolvedPeer
+                    ? session->data().historyLoaded(resolvedPeer)
+                    : nullptr;
+                const auto chatId = history ? bridge->chatIdFor(history) : 0;
+                if (chatId > 0) {
+                    if (isInteraction && messageId > 0) {
+                        ClientFor(session).sendEmojiInteraction(
+                            chatId,
+                            messageId,
+                            emoji,
+                            bunch,
+                            [answer](QJsonDocument, QString error, int status) {
+                                if (error.isEmpty()) {
+                                    answer.done(MTP_boolTrue());
+                                } else {
+                                    answer.fail(error, status > 0 ? status : 400);
+                                }
+                            });
+                        return;
+                    } else if (!isInteraction) {
+                        ClientFor(session).sendEmojiInteractionSeen(
+                            chatId,
+                            emoji,
+                            [answer](QJsonDocument, QString error, int status) {
+                                if (error.isEmpty()) {
+                                    answer.done(MTP_boolTrue());
+                                } else {
+                                    answer.fail(error, status > 0 ? status : 400);
+                                }
+                            });
+                        return;
+                    }
+                }
+            }
+            answer.done(MTP_boolTrue());
+        });
+        return;
+    }
     const auto reaction = reader.read<MTPReaction>();
-    if (!reader.ok() || reaction.type() != mtpc_reactionCustomEmoji) { answer.fail(u"REACTION_INVALID"_q); return; }
-    const auto id = DocumentId(reaction.c_reactionCustomEmoji().vdocument_id().v);
-    crl::on_main([instance = QPointer<MTP::Instance>(instance.get()), answer, id] {
+    if (!reader.ok()) { answer.fail(u"REACTION_INVALID"_q); return; }
+    crl::on_main([instance = QPointer<MTP::Instance>(instance.get()), answer, reaction] {
         if (!instance) return;
         const auto session = Mtp::SessionFor(instance.data());
         if (!session) { answer.fail(u"SESSION_REVOKED"_q, 401); return; }
+        const auto id = CatalogIdFor(session, reaction);
         auto &state = StateFor(session);
         if (!id) { answer.fail(u"REACTION_INVALID"_q); return; }
         state.favorite.desired = id;
@@ -465,7 +792,7 @@ void SendChosen(
 		not_null<HistoryItem*> item) {
 	auto emojiIds = std::vector<DocumentId>();
 	for (const auto &id : item->chosenReactions()) {
-		if (const auto emojiId = id.custom()) {
+		if (const auto emojiId = CatalogIdFor(session, id)) {
 			emojiIds.push_back(emojiId);
 		}
 	}

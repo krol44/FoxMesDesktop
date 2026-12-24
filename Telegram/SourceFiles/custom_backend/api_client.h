@@ -51,6 +51,7 @@ struct SendOptions {
     bool silent = false;
     qint64 deliverAt = 0;
     bool deliverWhenOnline = false;
+    qint64 effectId = 0;
 
     int mediaTtlSeconds = 0;
 
@@ -416,6 +417,17 @@ public:
     void stickerFavorites(Callback done);
     void setStickerFavorite(qint64 emojiId, bool favorited, const QString &operationId, Callback done);
     void stickerSets(Callback done);
+    void animatedEmojis(Callback done);
+    void sendEmojiInteraction(
+        qint64 chatId,
+        qint64 messageId,
+        const QString &emoji,
+        const QByteArray &bunchJson,
+        Callback done);
+    void sendEmojiInteractionSeen(
+        qint64 chatId,
+        const QString &emoji,
+        Callback done);
     void setStickerSetInstalled(qint64 setId, bool installed, const QString &operationId, Callback done);
     void orderStickerSets(bool emoji, const QList<qint64> &setIds, const QString &operationId, Callback done);
     void emojiDocuments(const QList<qint64> &ids, Callback done);

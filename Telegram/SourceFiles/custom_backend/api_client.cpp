@@ -722,6 +722,9 @@ void ApplySendOptions(
     if (options.silent) {
         body.insert("silent", true);
     }
+    if (options.effectId > 0) {
+        body.insert("effect_id", options.effectId);
+    }
     if (options.deliverWhenOnline) {
         body.insert("deliver_when_online", true);
     } else if (options.deliverAt != 0) {
@@ -786,6 +789,9 @@ void ApiClient::sendMessageWithDraftRevision(
     if (options.silent) {
         body.insert("silent", true);
     }
+    if (options.effectId > 0) {
+        body.insert("effect_id", options.effectId);
+    }
     ApplyMediaTtl(body, options);
     jsonRequest("POST", QString("/chats/%1/messages").arg(chatId), QJsonDocument(body), std::move(done));
 }
@@ -835,6 +841,9 @@ void ApiClient::sendAlbum(
     }
     if (options.silent) {
         body.insert("silent", true);
+    }
+    if (options.effectId > 0) {
+        body.insert("effect_id", options.effectId);
     }
     ApplyMediaTtl(body, options);
     jsonRequest(
@@ -1602,6 +1611,37 @@ void ApiClient::stickerSets(Callback done) {
     jsonRequest("GET", "/sticker-sets", {}, std::move(done));
 }
 
+void ApiClient::animatedEmojis(Callback done) {
+    jsonRequest("GET", "/animated-emojis", {}, std::move(done));
+}
+
+void ApiClient::sendEmojiInteraction(
+        qint64 chatId,
+        qint64 messageId,
+        const QString &emoji,
+        const QByteArray &bunchJson,
+        Callback done) {
+    const auto parsed = QJsonDocument::fromJson(bunchJson);
+    auto body = QJsonObject{
+        {"type", u"interaction"_q},
+        {"message_id", messageId},
+        {"emoji", emoji},
+        {"bunch", parsed.isObject() ? QJsonValue(parsed.object()) : QJsonValue(QString::fromUtf8(bunchJson))},
+    };
+    jsonRequest("POST", QString("/chats/%1/emoji-interaction").arg(chatId), QJsonDocument(body), std::move(done));
+}
+
+void ApiClient::sendEmojiInteractionSeen(
+        qint64 chatId,
+        const QString &emoji,
+        Callback done) {
+    auto body = QJsonObject{
+        {"type", u"seen"_q},
+        {"emoji", emoji},
+    };
+    jsonRequest("POST", QString("/chats/%1/emoji-interaction").arg(chatId), QJsonDocument(body), std::move(done));
+}
+
 void ApiClient::setStickerSetInstalled(qint64 setId, bool installed, const QString &operationId, Callback done) {
     jsonRequest("PUT", QString("/sticker-sets/%1/installed").arg(setId), QJsonDocument(QJsonObject{
         {"installed", installed}, {"operation_id", operationId},
@@ -1638,6 +1678,9 @@ void ApiClient::sendSticker(
     };
     if (options.silent) {
         body.insert("silent", true);
+    }
+    if (options.effectId > 0) {
+        body.insert("effect_id", options.effectId);
     }
     jsonRequest("POST", QString("/chats/%1/messages").arg(chatId), QJsonDocument(body), std::move(done));
 }

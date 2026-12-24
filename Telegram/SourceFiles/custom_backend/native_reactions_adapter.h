@@ -10,6 +10,7 @@
 
 namespace Data {
 struct Reaction;
+struct ReactionId;
 }
 
 namespace Main {
@@ -27,6 +28,22 @@ using CatalogItem = StickerSets::Item;
 void SetAvailableCatalog(
 	not_null<Main::Session*> session,
 	const std::vector<CatalogItem> &items);
+void RegisterStandardEmojis(
+	not_null<Main::Session*> session,
+	const std::vector<std::pair<DocumentId, QString>> &items);
+[[nodiscard]] Data::ReactionId ReactionIdFor(
+	Main::Session *session,
+	DocumentId emojiId,
+	const QString &standardEmoji = QString());
+[[nodiscard]] DocumentId CatalogIdFor(
+	Main::Session *session,
+	const Data::ReactionId &id);
+[[nodiscard]] DocumentId CatalogIdFor(
+	Main::Session *session,
+	const MTPReaction &reaction);
+[[nodiscard]] MTPReaction ToMTP(
+	Main::Session *session,
+	DocumentId emojiId);
 
 void SetUsageLists(
 	not_null<Main::Session*> session,

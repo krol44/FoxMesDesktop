@@ -31,6 +31,8 @@
 #include "base/qthelp_url.h"
 #include "base/random.h"
 #include "base/unixtime.h"
+#include "chat_helpers/emoji_interactions.h"
+#include "window/window_session_controller.h"
 #include "core/file_location.h"
 #include "data/notify/data_notify_settings.h"
 #include "data/data_channel.h"
@@ -1296,7 +1298,8 @@ HistoryItem *NativeBridge::createPendingTextMessage(
         const QString &text,
         const EntitiesInText &entities,
         ReplyTarget replyTo,
-        MsgId localMessageId) {
+        MsgId localMessageId,
+        EffectId effectId) {
     if (!history) {
         return nullptr;
     }
@@ -1312,6 +1315,7 @@ HistoryItem *NativeBridge::createPendingTextMessage(
         .replyTo = ReplyToFromServerId(history, replyTo),
         .date = base::unixtime::now(),
         .postAuthor = author.postAuthor,
+        .effectId = effectId,
     }, TextWithEntities{ text, entities }, MTP_messageMediaEmpty()).get();
 }
 
@@ -1323,7 +1327,8 @@ HistoryItem *NativeBridge::createPendingFileMessage(
         const LocalAttachment &local,
         uint64 groupedId,
         int mediaTtlSeconds,
-        std::shared_ptr<Data::DocumentMedia> &keepMedia) {
+        std::shared_ptr<Data::DocumentMedia> &keepMedia,
+        EffectId effectId) {
     if (!history) {
         return nullptr;
     }
@@ -1354,6 +1359,7 @@ HistoryItem *NativeBridge::createPendingFileMessage(
         .date = base::unixtime::now(),
         .postAuthor = author.postAuthor,
         .groupedId = groupedId,
+        .effectId = effectId,
     }, caption, MediaFromAttachment(
         _session,
         attachment,
@@ -1824,6 +1830,28 @@ void NativeBridge::scheduleReactionsRefresh() {
         }
         weak->_reactionsRefreshScheduled = false;
         weak->_session->data().reactions().refreshDefault();
+        const auto me = weak->client().meId();
+        for (const auto &[chatId, linked] : weak->_communityChats) {
+            const auto channel = weak->_session->data().channelLoaded(
+                ChannelId(chatId));
+            if (!channel) {
+                continue;
+            }
+            const auto full = Community::ChannelFull(
+                weak->_session,
+                linked,
+                me,
+                weak->communityNotifySettings(chatId, linked),
+                AutoDeletePeriod(channel));
+            const auto &data = full.c_channelFull();
+            const auto limit = data.vreactions_limit().value_or_empty();
+            if (const auto allowed = data.vavailable_reactions()) {
+                channel->setAllowedReactions(Data::Parse(
+                    *allowed,
+                    limit,
+                    data.is_paid_reactions_available()));
+            }
+        }
     });
 }
 
@@ -1936,6 +1964,7 @@ ChannelData *NativeBridge::applyCommunityChat(
         applyCommunityChat(TopicChannels::DiscussionChat(linked), false);
     }
     const auto full = Community::ChannelFull(
+        _session,
         linked,
         me,
         communityNotifySettings(chatId, chat),
@@ -3125,6 +3154,10 @@ std::optional<NativeBridge::PreparedMessage> NativeBridge::prepareMessage(
             postAuthor = MTP_string(signature);
         }
     }
+    const auto effectId = message.value("effect_id").toVariant().toLongLong();
+    if (effectId > 0) {
+        mtpFlags |= Flag::f_effect;
+    }
     auto mtp = MTP_message(
         MTP_flags(mtpFlags),
         MTP_int(int(messageId)),
@@ -3153,7 +3186,7 @@ std::optional<NativeBridge::PreparedMessage> NativeBridge::prepareMessage(
         MTPVector<MTPRestrictionReason>(),
         MTPint(),
         MTPint(),
-        MTPlong(),
+        effectId > 0 ? MTP_long(effectId) : MTPlong(),
         MTPFactCheck(),
         MTPint(),
         MTPlong(),
@@ -4064,6 +4097,7 @@ void NativeBridge::applyHistorySlice(
 SendOptions SendOptionsFrom(const Api::SendOptions &options) {
     auto result = SendOptions{
         .silent = options.silent,
+        .effectId = qint64(options.effectId),
         .mediaTtlSeconds = int(options.ttlSeconds),
     };
     if (options.scheduled == Api::kScheduledUntilOnlineTimestamp) {
@@ -4239,7 +4273,8 @@ void NativeBridge::sendText(
         replyTo,
         localMessageId
             ? *localMessageId
-            : _session->data().nextLocalMessageId());
+            : _session->data().nextLocalMessageId(),
+        EffectId(options.effectId));
     if (!item) {
         return;
     }
@@ -4267,6 +4302,7 @@ void NativeBridge::sendText(
         clearDraft,
         draftTopicRootId,
         draftMonoforumPeerId);
+    _pendingSends[item->id.bare].sendOptions = options;
     _session->data().sendHistoryChangeNotifications();
     const auto weak = QPointer<NativeBridge>(this);
     const auto localId = item->id.bare;
@@ -4368,6 +4404,7 @@ void NativeBridge::sendSticker(
         .replyTo = ReplyToFromServerId(history, replyTo),
         .date = base::unixtime::now(),
         .postAuthor = author.postAuthor,
+        .effectId = EffectId(options.effectId),
     }, TextWithEntities(), media).get();
     if (!item) {
         return;
@@ -4389,6 +4426,7 @@ void NativeBridge::sendSticker(
         MsgId(),
         PeerId());
     _pendingSends[item->id.bare].sticker = sticker;
+    _pendingSends[item->id.bare].sendOptions = options;
     _session->data().sendHistoryChangeNotifications();
     const auto localId = item->id.bare;
     ensureChat(history, [weak, history, sticker, replyTo, clientNonce, localId, options](qint64 chatId) {
@@ -4594,7 +4632,8 @@ void NativeBridge::sendFiles(
             local,
             groupedId,
             options.mediaTtlSeconds,
-            keepMedia);
+            keepMedia,
+            EffectId(options.effectId));
         if (!item) {
             for (const auto localId : localIds) {
                 failPendingSend(localId, kSendNoStatus);
@@ -4617,6 +4656,7 @@ void NativeBridge::sendFiles(
             std::move(local));
         _pendingSends[item->id.bare].groupedId = groupedId;
         _pendingSends[item->id.bare].localMedia = std::move(keepMedia);
+        _pendingSends[item->id.bare].sendOptions = options;
         localIds.push_back(item->id.bare);
         nonces.push_back(std::move(nonce));
     }
@@ -5184,6 +5224,7 @@ void NativeBridge::resendPendingGroup(const std::vector<qint64> &localIds) {
     const auto entities = first->second.entities;
     const auto webPage = first->second.webPage;
     const auto sticker = first->second.sticker;
+    const auto sendOptions = first->second.sendOptions;
 
     auto files = std::vector<UploadSpec>();
     auto nonces = std::vector<QString>();
@@ -5220,7 +5261,7 @@ void NativeBridge::resendPendingGroup(const std::vector<qint64> &localIds) {
         item->destroy();
     }
     if (sticker) {
-        sendSticker(history, *sticker, replyTo, nonces.front());
+        sendSticker(history, *sticker, replyTo, nonces.front(), sendOptions);
     } else if (files.empty()) {
         sendText(
             history,
@@ -5232,9 +5273,10 @@ void NativeBridge::resendPendingGroup(const std::vector<qint64> &localIds) {
             false,
             MsgId(),
             PeerId(),
-            nonces.front());
+            nonces.front(),
+            sendOptions);
     } else {
-        sendFiles(history, std::move(files), caption, replyTo, nonces);
+        sendFiles(history, std::move(files), caption, replyTo, nonces, sendOptions);
     }
     for (auto i = 0; i != int(nonces.size()); ++i) {
         _sendReplays[nonces[i]] = replays[i];
@@ -5260,7 +5302,8 @@ bool NativeBridge::retryFailedMessage(HistoryItem *item) {
             request.history,
             *request.sticker,
             request.replyTo,
-            request.clientNonce);
+            request.clientNonce,
+            request.sendOptions);
     } else if (request.files.empty()) {
         sendText(
             request.history,
@@ -5272,14 +5315,16 @@ bool NativeBridge::retryFailedMessage(HistoryItem *item) {
             false,
             MsgId(),
             PeerId(),
-            request.clientNonce);
+            request.clientNonce,
+            request.sendOptions);
     } else {
         sendFiles(
             request.history,
             request.files,
             request.caption,
             request.replyTo,
-            { request.clientNonce });
+            { request.clientNonce },
+            request.sendOptions);
     }
     return true;
 }
@@ -6938,6 +6983,45 @@ void NativeBridge::handleEvent(const QJsonObject &event) {
                         ? MTPsendMessageAction(MTP_sendMessageCancelAction())
                         : MTPsendMessageAction(MTP_sendMessageTypingAction()),
                     base::unixtime::now());
+            }
+        }
+    } else if (type == u"chat.emoji_interaction"_q) {
+        const auto userId = data.value("user_id").toVariant().toLongLong();
+        const auto chatId = data.value("chat_id").toVariant().toLongLong();
+        const auto messageId = data.value("message_id").toVariant().toLongLong();
+        const auto emoji = data.value("emoji").toString();
+        if (userId > 0
+            && userId != client().meId()
+            && messageId > 0
+            && !emoji.isEmpty()
+            && !_session->windows().empty()) {
+            if (const auto history = historyForChatId(chatId)) {
+                const auto rawBunch = data.value("bunch");
+                const auto bunchBytes = rawBunch.isObject()
+                    ? QJsonDocument(rawBunch.toObject()).toJson(QJsonDocument::Compact)
+                    : rawBunch.toString().toUtf8();
+                auto bunch = ChatHelpers::EmojiInteractions::Parse(bunchBytes);
+                if (!bunch.interactions.empty()) {
+                    _session->windows().front()->emojiInteractions().startIncoming(
+                        history->peer,
+                        MsgId(int32(messageId)),
+                        emoji,
+                        std::move(bunch));
+                }
+            }
+        }
+    } else if (type == u"chat.emoji_interaction_seen"_q) {
+        const auto userId = data.value("user_id").toVariant().toLongLong();
+        const auto chatId = data.value("chat_id").toVariant().toLongLong();
+        const auto emoji = data.value("emoji").toString();
+        if (userId > 0
+            && userId != client().meId()
+            && !emoji.isEmpty()
+            && !_session->windows().empty()) {
+            if (const auto history = historyForChatId(chatId)) {
+                _session->windows().front()->emojiInteractions().seenOutgoing(
+                    history->peer,
+                    emoji);
             }
         }
 	} else if (type == u"chat.presence"_q) {

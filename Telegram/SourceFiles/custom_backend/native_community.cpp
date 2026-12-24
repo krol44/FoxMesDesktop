@@ -3,6 +3,7 @@ This file is part of FoxMes Desktop.
 */
 #include "custom_backend/native_community.h"
 #include "custom_backend/native_peer_status_adapter.h"
+#include "custom_backend/native_reactions_adapter.h"
 #include "custom_backend/native_wallpaper_adapter.h"
 
 #include "data/data_session.h"
@@ -41,7 +42,9 @@ namespace {
 	return MTP_chatBannedRights(MTP_flags(flags), MTP_int(0));
 }
 
-[[nodiscard]] MTPChatReactions Reactions(const QJsonObject &chat) {
+[[nodiscard]] MTPChatReactions Reactions(
+		not_null<Main::Session*> session,
+		const QJsonObject &chat) {
 	const auto reactions = chat.value("reactions").toObject();
 	const auto type = reactions.value("type").toString();
 	if (type == u"none"_q) {
@@ -50,7 +53,7 @@ namespace {
 		auto list = QVector<MTPReaction>();
 		for (const auto &id : reactions.value("ids").toArray()) {
 			if (const auto value = id.toVariant().toLongLong(); value > 0) {
-				list.push_back(MTP_reactionCustomEmoji(MTP_long(value)));
+				list.push_back(Reactions::ToMTP(session, DocumentId(value)));
 			}
 		}
 		return list.isEmpty()
@@ -159,6 +162,7 @@ MTPChat Channel(const QJsonObject &chat, qint64 me, bool member) {
 }
 
 MTPChatFull ChannelFull(
+		not_null<Main::Session*> session,
 		const QJsonObject &chat,
 		qint64 me,
 		const MTPPeerNotifySettings &notify,
@@ -241,7 +245,7 @@ MTPChatFull ChannelFull(
 		MTPint(),
 		MTPVector<MTPlong>(),
 		MTPPeer(),
-		Reactions(chat),
+		Reactions(session, chat),
 		MTP_int(reactionsLimit),
 		MTPPeerStories(),
 		MTPWallPaper(),

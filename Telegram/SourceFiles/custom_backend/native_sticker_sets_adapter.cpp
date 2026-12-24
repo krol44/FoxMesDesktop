@@ -8,9 +8,11 @@ This file is part of FoxMes Desktop.
 #include "base/flat_map.h"
 #include "custom_backend/api_client.h"
 #include "custom_backend/native_bridge.h"
+#include "custom_backend/native_reactions_adapter.h"
 #include "custom_backend/native_runtime.h"
 #include "custom_backend/native_streaming_loader.h"
 #include "data/data_document.h"
+#include "data/data_message_reactions.h"
 #include "data/data_session.h"
 #include "data/stickers/data_stickers.h"
 #include "main/main_session.h"
@@ -24,6 +26,15 @@ namespace CustomBackend::StickerSets {
 namespace {
 
 constexpr auto kStickerBit = DocumentId(1) << 44;
+constexpr auto kAnimatedEmojiBit = DocumentId(1) << 45;
+constexpr auto kEffectBit = DocumentId(1) << 46;
+constexpr auto kReactionAppearBit = DocumentId(1) << 47;
+constexpr auto kReactionSelectBit = DocumentId(1) << 48;
+constexpr auto kReactionCenterBit = DocumentId(1) << 49;
+constexpr auto kReactionAroundBit = DocumentId(1) << 50;
+constexpr auto kAnimatedEmojiSetId = uint64(0x70000001ULL);
+constexpr auto kAnimatedEmojiAnimationsSetId = uint64(0x70000002ULL);
+constexpr auto kGenericAnimationsSetId = uint64(0x70000003ULL);
 constexpr auto kInstallDate = TimeId(1);
 constexpr auto kDocumentDate = TimeId(1);
 constexpr auto kFeaturedCovers = 5;
@@ -45,6 +56,27 @@ struct Group final {
 	QVector<MTPstring> emoticons;
 };
 
+struct EffectDoc final {
+	DocumentId docId = 0;
+	QString emoji;
+	QString url;
+	int width = 512;
+	int height = 512;
+	int64 size = 0;
+};
+
+struct InteractionEffect final {
+	EffectDoc doc;
+	std::vector<std::pair<QString, int>> links;
+};
+
+struct MessageEffect final {
+	EffectId id = 0;
+	QString emoji;
+	EffectDoc sticker;
+	EffectDoc animation;
+};
+
 struct State final {
 	std::vector<Set> sets;
 	std::vector<uint64> installedEmoji;
@@ -57,6 +89,15 @@ struct State final {
 	base::flat_map<DocumentId, Item> foreign;
 	std::vector<Group> groups;
 	rpl::event_stream<> updated;
+
+	bool animatedLoaded = false;
+	bool animatedLoading = false;
+	std::vector<Fn<void(bool)>> animatedWaiting;
+	std::vector<EffectDoc> animatedEmojis;
+	std::vector<InteractionEffect> interactionEffects;
+	base::flat_map<QString, EffectDoc> reactionEffectsByEmoji;
+	std::vector<EffectDoc> genericReactionEffects;
+	std::vector<MessageEffect> messageEffects;
 };
 
 base::flat_map<not_null<Main::Session*>, std::unique_ptr<State>> &States() {
@@ -262,10 +303,339 @@ void RememberUrl(not_null<Main::Session*> session, const Item &item) {
 		: QString();
 }
 
+[[nodiscard]] bool IsAnimatedSystemInput(mtpTypeId type) {
+	return (type == mtpc_inputStickerSetAnimatedEmoji)
+		|| (type == mtpc_inputStickerSetAnimatedEmojiAnimations)
+		|| (type == mtpc_inputStickerSetEmojiGenericAnimations);
+}
+
 [[nodiscard]] bool OwnsInput(const MTPInputStickerSet &input) {
+	if (IsAnimatedSystemInput(input.type())) {
+		return true;
+	}
 	const auto id = SetIdFromInput(input);
 	return ((id > 0) && (id <= uint64(0x7FFFFFFF)))
 		|| !ShortNameFromInput(input).isEmpty();
+}
+
+[[nodiscard]] std::optional<EffectDoc> ParseEffectDoc(
+		const QJsonObject &value,
+		DocumentId bit) {
+	const auto rawId = DocumentId(value.value("id").toVariant().toLongLong());
+	const auto url = value.value("url").toString();
+	if (!rawId || url.isEmpty()) {
+		return std::nullopt;
+	}
+	const auto width = value.value("width").toInt();
+	const auto height = value.value("height").toInt();
+	return EffectDoc{
+		.docId = rawId | bit,
+		.emoji = value.value("emoji").toString(),
+		.url = url,
+		.width = (width > 0) ? width : 512,
+		.height = (height > 0) ? height : 512,
+		.size = int64(value.value("size").toVariant().toLongLong()),
+	};
+}
+
+void RememberEffectUrl(not_null<Main::Session*> session, const EffectDoc &doc) {
+	if (!doc.docId || doc.url.isEmpty()) {
+		return;
+	}
+	const auto document = session->data().document(doc.docId);
+	document->setContentUrl(doc.url);
+	Streaming::RememberSource(document, doc.url);
+}
+
+[[nodiscard]] MTPDocument BuildEffectDocument(const EffectDoc &doc) {
+	auto attributes = QVector<MTPDocumentAttribute>{
+		MTP_documentAttributeFilename(MTP_string(u"sticker.tgs"_q)),
+		MTP_documentAttributeImageSize(MTP_int(doc.width), MTP_int(doc.height)),
+		MTP_documentAttributeSticker(
+			MTP_flags(0),
+			MTP_string(doc.emoji),
+			MTP_inputStickerSetEmpty(),
+			MTPMaskCoords()),
+	};
+	return MTP_document(
+		MTP_flags(0),
+		MTP_long(doc.docId),
+		MTP_long(0),
+		MTP_bytes(),
+		MTP_int(kDocumentDate),
+		MTP_string(u"application/x-tgsticker"_q),
+		MTP_long(doc.size),
+		MTPVector<MTPPhotoSize>(),
+		MTPVector<MTPVideoSize>(),
+		MTP_int(0),
+		MTP_vector<MTPDocumentAttribute>(attributes));
+}
+
+[[nodiscard]] MTPStickerSet BuildSystemStickerSetHeader(
+		uint64 id,
+		const QString &title,
+		int count) {
+	return MTP_stickerSet(
+		MTP_flags(MTPDstickerSet::Flag::f_official),
+		MTPint(),
+		MTP_long(id),
+		MTP_long(0),
+		MTP_string(title),
+		MTP_string(title),
+		MTPVector<MTPPhotoSize>(),
+		MTPint(),
+		MTPint(),
+		MTPlong(),
+		MTP_int(count),
+		MTP_int(0));
+}
+
+[[nodiscard]] MTPmessages_StickerSet BuildAnimatedEmojiSet(
+		not_null<Main::Session*> session,
+		const State &state) {
+	auto packs = QVector<MTPStickerPack>();
+	auto documents = QVector<MTPDocument>();
+	packs.reserve(int(state.animatedEmojis.size()));
+	documents.reserve(int(state.animatedEmojis.size()));
+	for (const auto &doc : state.animatedEmojis) {
+		RememberEffectUrl(session, doc);
+		documents.push_back(BuildEffectDocument(doc));
+		if (!doc.emoji.isEmpty()) {
+			packs.push_back(MTP_stickerPack(
+				MTP_string(doc.emoji),
+				MTP_vector<MTPlong>(QVector<MTPlong>{ MTP_long(doc.docId) })));
+		}
+	}
+	return MTP_messages_stickerSet(
+		BuildSystemStickerSetHeader(
+			kAnimatedEmojiSetId,
+			u"AnimatedEmoji"_q,
+			int(documents.size())),
+		MTP_vector<MTPStickerPack>(packs),
+		MTPVector<MTPStickerKeyword>(),
+		MTP_vector<MTPDocument>(documents));
+}
+
+[[nodiscard]] MTPmessages_StickerSet BuildAnimatedEmojiAnimationsSet(
+		not_null<Main::Session*> session,
+		const State &state) {
+	auto byOrder = base::flat_map<int, QVector<MTPlong>>();
+	auto byEmoji = base::flat_map<QString, QVector<MTPlong>>();
+	auto documents = QVector<MTPDocument>();
+	documents.reserve(int(state.interactionEffects.size()));
+	for (const auto &entry : state.interactionEffects) {
+		RememberEffectUrl(session, entry.doc);
+		documents.push_back(BuildEffectDocument(entry.doc));
+		for (const auto &[emoji, order] : entry.links) {
+			if (emoji.isEmpty() || order < 1 || order > 10) {
+				continue;
+			}
+			byOrder[order].push_back(MTP_long(entry.doc.docId));
+			byEmoji[emoji].push_back(MTP_long(entry.doc.docId));
+		}
+	}
+	auto packs = QVector<MTPStickerPack>();
+	for (const auto &[order, ids] : byOrder) {
+		const auto emoticon = (order == 10)
+			? QString::fromUcs4(U"\U0001F51F", 1)
+			: (QString(QChar('0' + order)) + QChar(0xFE0F) + QChar(0x20E3));
+		packs.push_back(MTP_stickerPack(
+			MTP_string(emoticon),
+			MTP_vector<MTPlong>(ids)));
+	}
+	for (const auto &[emoji, ids] : byEmoji) {
+		packs.push_back(MTP_stickerPack(
+			MTP_string(emoji),
+			MTP_vector<MTPlong>(ids)));
+	}
+	return MTP_messages_stickerSet(
+		BuildSystemStickerSetHeader(
+			kAnimatedEmojiAnimationsSetId,
+			u"AnimatedEmojiAnimations"_q,
+			int(documents.size())),
+		MTP_vector<MTPStickerPack>(packs),
+		MTPVector<MTPStickerKeyword>(),
+		MTP_vector<MTPDocument>(documents));
+}
+
+[[nodiscard]] MTPmessages_StickerSet BuildGenericAnimationsSet(
+		not_null<Main::Session*> session,
+		const State &state) {
+	auto documents = QVector<MTPDocument>();
+	documents.reserve(int(state.genericReactionEffects.size()));
+	for (const auto &doc : state.genericReactionEffects) {
+		RememberEffectUrl(session, doc);
+		documents.push_back(BuildEffectDocument(doc));
+	}
+	return MTP_messages_stickerSet(
+		BuildSystemStickerSetHeader(
+			kGenericAnimationsSetId,
+			u"EmojiGenericAnimations"_q,
+			int(documents.size())),
+		MTPVector<MTPStickerPack>(),
+		MTPVector<MTPStickerKeyword>(),
+		MTP_vector<MTPDocument>(documents));
+}
+
+[[nodiscard]] MTPmessages_AvailableEffects BuildAvailableEffects(
+		not_null<Main::Session*> session,
+		const State &state) {
+	auto seen = base::flat_set<DocumentId>();
+	auto documents = QVector<MTPDocument>();
+	auto effects = QVector<MTPAvailableEffect>();
+	const auto addDoc = [&](const EffectDoc &doc) {
+		if (!doc.docId || !seen.emplace(doc.docId).second) {
+			return;
+		}
+		RememberEffectUrl(session, doc);
+		documents.push_back(BuildEffectDocument(doc));
+	};
+	for (const auto &entry : state.messageEffects) {
+		if (!entry.id || entry.emoji.isEmpty() || !entry.sticker.docId || !entry.animation.docId) {
+			continue;
+		}
+		addDoc(entry.sticker);
+		addDoc(entry.animation);
+		effects.push_back(MTP_availableEffect(
+			MTP_flags(MTPDavailableEffect::Flag::f_effect_animation_id),
+			MTP_long(entry.id),
+			MTP_string(entry.emoji),
+			MTPlong(),
+			MTP_long(entry.sticker.docId),
+			MTP_long(entry.animation.docId)));
+	}
+	return MTP_messages_availableEffects(
+		MTP_int(0),
+		MTP_vector<MTPAvailableEffect>(effects),
+		MTP_vector<MTPDocument>(documents));
+}
+
+void ApplyAnimated(
+		not_null<Main::Session*> session,
+		const QJsonObject &value) {
+	auto &state = StateFor(session);
+	state.animatedEmojis.clear();
+	auto standardPairs = std::vector<std::pair<DocumentId, QString>>();
+	for (const auto &entry : value.value("animated_emojis").toArray()) {
+		const auto obj = entry.toObject();
+		if (auto doc = ParseEffectDoc(obj, kAnimatedEmojiBit)) {
+			RememberEffectUrl(session, *doc);
+			const auto rawId = DocumentId(obj.value("id").toVariant().toLongLong());
+			if (rawId && !doc->emoji.isEmpty()) {
+				standardPairs.emplace_back(rawId, doc->emoji);
+			}
+			state.animatedEmojis.push_back(std::move(*doc));
+		}
+	}
+	Reactions::RegisterStandardEmojis(session, standardPairs);
+	state.interactionEffects.clear();
+	for (const auto &entry : value.value("interaction_effects").toArray()) {
+		const auto obj = entry.toObject();
+		auto doc = ParseEffectDoc(obj, kEffectBit);
+		if (!doc) {
+			continue;
+		}
+		RememberEffectUrl(session, *doc);
+		auto links = std::vector<std::pair<QString, int>>();
+		for (const auto &rawLink : obj.value("links").toArray()) {
+			const auto linkObj = rawLink.toObject();
+			const auto emoji = linkObj.value("emoji").toString();
+			const auto order = linkObj.value("order").toInt();
+			if (!emoji.isEmpty() && order >= 1 && order <= 10) {
+				links.emplace_back(emoji, order);
+			}
+		}
+		if (!links.empty()) {
+			state.interactionEffects.push_back(InteractionEffect{
+				.doc = std::move(*doc),
+				.links = std::move(links),
+			});
+		}
+	}
+	state.reactionEffectsByEmoji.clear();
+	const auto reactionEffects = value.value("reaction_effects").toObject();
+	const auto byEmojiObj = reactionEffects.value("by_emoji").toObject();
+	for (auto i = byEmojiObj.begin(); i != byEmojiObj.end(); ++i) {
+		if (auto doc = ParseEffectDoc(i.value().toObject(), kEffectBit)) {
+			RememberEffectUrl(session, *doc);
+			state.reactionEffectsByEmoji.emplace(i.key(), std::move(*doc));
+		}
+	}
+	state.genericReactionEffects.clear();
+	for (const auto &entry : reactionEffects.value("generic").toArray()) {
+		if (auto doc = ParseEffectDoc(entry.toObject(), kEffectBit)) {
+			RememberEffectUrl(session, *doc);
+			state.genericReactionEffects.push_back(std::move(*doc));
+		}
+	}
+	state.messageEffects.clear();
+	for (const auto &entry : value.value("message_effects").toArray()) {
+		const auto obj = entry.toObject();
+		const auto id = EffectId(obj.value("id").toVariant().toULongLong());
+		const auto emoji = obj.value("emoji").toString();
+		const auto stickerBit = (obj.value("sticker_kind").toString() == u"animated_emoji"_q)
+			? kAnimatedEmojiBit
+			: kEffectBit;
+		auto sticker = ParseEffectDoc(obj.value("sticker").toObject(), stickerBit);
+		auto animation = ParseEffectDoc(obj.value("animation").toObject(), kEffectBit);
+		if (!id || emoji.isEmpty() || !sticker || !animation) {
+			continue;
+		}
+		RememberEffectUrl(session, *sticker);
+		RememberEffectUrl(session, *animation);
+		state.messageEffects.push_back(MessageEffect{
+			.id = id,
+			.emoji = emoji,
+			.sticker = std::move(*sticker),
+			.animation = std::move(*animation),
+		});
+	}
+	state.animatedLoaded = true;
+}
+
+void FinishAnimated(not_null<Main::Session*> session, bool ok) {
+	auto &state = StateFor(session);
+	state.animatedLoading = false;
+	auto waiting = base::take(state.animatedWaiting);
+	for (const auto &callback : waiting) {
+		callback(ok);
+	}
+	if (ok) {
+		session->data().reactions().refreshDefault();
+	}
+}
+
+void StartAnimatedLoad(not_null<Main::Session*> session) {
+	auto &state = StateFor(session);
+	if (state.animatedLoading || state.animatedLoaded || !BridgeFor(session)) {
+		return;
+	}
+	state.animatedLoading = true;
+	const auto weak = base::make_weak(session);
+	ClientFor(session).animatedEmojis([weak](
+			QJsonDocument doc,
+			QString error,
+			int status) {
+		const auto session = weak.get();
+		if (!session || !FindState(session)) {
+			return;
+		}
+		const auto ok = error.isEmpty() && status == 200 && doc.isObject();
+		if (ok) {
+			ApplyAnimated(session, doc.object());
+		}
+		FinishAnimated(session, ok);
+	});
+}
+
+void WhenAnimatedLoaded(not_null<Main::Session*> session, Fn<void(bool)> done) {
+	auto &state = StateFor(session);
+	if (state.animatedLoaded) {
+		done(true);
+		return;
+	}
+	state.animatedWaiting.push_back(std::move(done));
+	StartAnimatedLoad(session);
 }
 
 [[nodiscard]] uint64 ResolveSetId(
@@ -893,6 +1263,29 @@ void Handle(
 
 } // namespace
 
+[[nodiscard]] std::optional<ReactionSlotDoc> ParseReactionSlot(
+		const QJsonValue &raw) {
+	if (!raw.isObject()) {
+		return std::nullopt;
+	}
+	const auto obj = raw.toObject();
+	const auto id = DocumentId(obj.value("id").toVariant().toLongLong());
+	const auto url = obj.value("url").toString();
+	if (!id || url.isEmpty()) {
+		return std::nullopt;
+	}
+	const auto width = obj.value("width").toInt();
+	const auto height = obj.value("height").toInt();
+	return ReactionSlotDoc{
+		.id = id,
+		.emoji = obj.value("emoji").toString(),
+		.url = url,
+		.width = (width > 0) ? width : 512,
+		.height = (height > 0) ? height : 512,
+		.size = int64(obj.value("size").toVariant().toLongLong()),
+	};
+}
+
 std::optional<Item> ParseItem(const QJsonObject &value, bool sticker) {
 	const auto id = DocumentId(value.value("id").toVariant().toLongLong());
 	const auto url = value.value("url").toString();
@@ -910,6 +1303,11 @@ std::optional<Item> ParseItem(const QJsonObject &value, bool sticker) {
 		.setId = uint64(value.value("set_id").toVariant().toLongLong()),
 		.sticker = sticker,
 		.textColor = value.value("text_color").toBool(),
+		.standard = value.value("standard").toBool(),
+		.appearAnimation = ParseReactionSlot(value.value("appear_animation")),
+		.selectAnimation = ParseReactionSlot(value.value("select_animation")),
+		.centerIcon = ParseReactionSlot(value.value("center_icon")),
+		.aroundAnimation = ParseReactionSlot(value.value("around_animation")),
 	};
 }
 
@@ -935,6 +1333,31 @@ not_null<DocumentData*> Register(
 		const Item &item) {
 	RememberUrl(session, item);
 	return session->data().processDocument(BuildDocument(item));
+}
+
+not_null<DocumentData*> RegisterReactionSlot(
+		not_null<Main::Session*> session,
+		const ReactionSlotDoc &slotDoc,
+		ReactionSlot slot) {
+	const auto bit = [&] {
+		switch (slot) {
+		case ReactionSlot::Appear: return kReactionAppearBit;
+		case ReactionSlot::Select: return kReactionSelectBit;
+		case ReactionSlot::Center: return kReactionCenterBit;
+		case ReactionSlot::Around: return kReactionAroundBit;
+		}
+		return kReactionAroundBit;
+	}();
+	const auto doc = EffectDoc{
+		.docId = slotDoc.id | bit,
+		.emoji = slotDoc.emoji,
+		.url = slotDoc.url,
+		.width = slotDoc.width,
+		.height = slotDoc.height,
+		.size = slotDoc.size,
+	};
+	RememberEffectUrl(session, doc);
+	return session->data().processDocument(BuildEffectDocument(doc));
 }
 
 std::optional<Item> Find(
@@ -975,10 +1398,15 @@ std::optional<MTPMessageMedia> MessageMedia(
 
 void Load(not_null<Main::Session*> session) {
 	WhenLoaded(session, [](bool) {});
+	StartAnimatedLoad(session);
 }
 
 void Reload(not_null<Main::Session*> session) {
 	auto &state = StateFor(session);
+	if (!state.animatedLoading) {
+		state.animatedLoaded = false;
+		StartAnimatedLoad(session);
+	}
 	if (state.loading) {
 		return;
 	}
@@ -989,6 +1417,43 @@ void Reload(not_null<Main::Session*> session) {
 			Refresh(session);
 		}
 	});
+}
+
+std::vector<std::pair<QString, not_null<DocumentData*>>> ReactionEffectsByEmoji(
+		not_null<Main::Session*> session) {
+	auto result = std::vector<std::pair<QString, not_null<DocumentData*>>>();
+	const auto state = FindState(session);
+	if (!state) {
+		return result;
+	}
+	result.reserve(state->reactionEffectsByEmoji.size());
+	for (const auto &[emoji, doc] : state->reactionEffectsByEmoji) {
+		RememberEffectUrl(session, doc);
+		result.emplace_back(
+			emoji,
+			session->data().processDocument(BuildEffectDocument(doc)));
+	}
+	return result;
+}
+
+std::vector<std::pair<QString, not_null<DocumentData*>>> AnimatedEmojiDocuments(
+		not_null<Main::Session*> session) {
+	auto result = std::vector<std::pair<QString, not_null<DocumentData*>>>();
+	const auto state = FindState(session);
+	if (!state) {
+		return result;
+	}
+	result.reserve(state->animatedEmojis.size());
+	for (const auto &doc : state->animatedEmojis) {
+		if (doc.emoji.isEmpty()) {
+			continue;
+		}
+		RememberEffectUrl(session, doc);
+		result.emplace_back(
+			doc.emoji,
+			session->data().processDocument(BuildEffectDocument(doc)));
+	}
+	return result;
 }
 
 rpl::producer<> Updated(not_null<Main::Session*> session) {
@@ -1023,6 +1488,7 @@ bool Intercepts(const MTP::details::SerializedRequest &request) {
 	case mtpc_messages_getEmojiStatusGroups:
 	case mtpc_messages_getEmojiProfilePhotoGroups:
 	case mtpc_messages_getEmojiStickerGroups:
+	case mtpc_messages_getAvailableEffects:
 		return true;
 	case mtpc_messages_getStickerSet:
 	case mtpc_messages_installStickerSet:
@@ -1044,6 +1510,7 @@ void Intercept(
 	auto reader = Mtp::Reader(request);
 	auto hash = uint64(0);
 	auto setId = uint64(0);
+	auto inputType = mtpTypeId(0);
 	auto flag = false;
 	auto emoji = false;
 	auto list = std::vector<uint64>();
@@ -1056,9 +1523,13 @@ void Intercept(
 	case mtpc_messages_getStickerSet:
 	case mtpc_messages_uninstallStickerSet: {
 		const auto input = reader.read<MTPInputStickerSet>();
+		inputType = input.type();
 		setId = SetIdFromInput(input);
 		text = ShortNameFromInput(input);
 	} break;
+	case mtpc_messages_getAvailableEffects:
+		hash = uint64(reader.read<MTPint>().v);
+		break;
 	case mtpc_messages_installStickerSet: {
 		const auto input = reader.read<MTPInputStickerSet>();
 		setId = SetIdFromInput(input);
@@ -1113,6 +1584,7 @@ void Intercept(
 		instance = QPointer<MTP::Instance>(instance.get()),
 		answer,
 		type,
+		inputType,
 		hash,
 		setId,
 		flag,
@@ -1124,7 +1596,42 @@ void Intercept(
 			return;
 		}
 		const auto session = Mtp::SessionFor(instance.data());
-		if (!session || !BridgeFor(session)) {
+		if (!session) {
+			answer.fail(u"SESSION_REVOKED"_q, 401);
+			return;
+		}
+		if (type == mtpc_messages_getAvailableEffects) {
+			WhenAnimatedLoaded(session, [=](bool ok) {
+				const auto state = FindState(session);
+				if (!ok || !state) {
+					answer.done(MTP_messages_availableEffects(
+						MTP_int(0),
+						MTPVector<MTPAvailableEffect>(),
+						MTPVector<MTPDocument>()));
+					return;
+				}
+				answer.done(BuildAvailableEffects(session, *state));
+			});
+			return;
+		}
+		if (type == mtpc_messages_getStickerSet && IsAnimatedSystemInput(inputType)) {
+			WhenAnimatedLoaded(session, [=](bool ok) {
+				const auto state = FindState(session);
+				if (!ok || !state) {
+					answer.fail(u"STICKERSET_INVALID"_q);
+					return;
+				}
+				if (inputType == mtpc_inputStickerSetAnimatedEmoji) {
+					answer.done(BuildAnimatedEmojiSet(session, *state));
+				} else if (inputType == mtpc_inputStickerSetAnimatedEmojiAnimations) {
+					answer.done(BuildAnimatedEmojiAnimationsSet(session, *state));
+				} else {
+					answer.done(BuildGenericAnimationsSet(session, *state));
+				}
+			});
+			return;
+		}
+		if (!BridgeFor(session)) {
 			answer.fail(u"SESSION_REVOKED"_q, 401);
 			return;
 		}

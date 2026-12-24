@@ -10,6 +10,7 @@ This file is part of FoxMes Desktop.
 #include "custom_backend/api_client.h"
 #include "custom_backend/native_bridge.h"
 #include "custom_backend/native_community.h"
+#include "custom_backend/native_reactions_adapter.h"
 #include "custom_backend/native_mtp_router.h"
 #include "custom_backend/native_runtime.h"
 #include "custom_backend/topic_channel_links.h"
@@ -1114,7 +1115,7 @@ QJsonObject KeepOwnReactions(HistoryItem *item, QJsonObject message) {
 		auto reaction = reactions.at(i).toObject();
 		const auto emojiId = DocumentId(Number(reaction, "emoji_id"));
 		const auto own = ranges::any_of(chosen, [&](const Data::ReactionId &id) {
-			return id.custom() == emojiId;
+			return Reactions::CatalogIdFor(&item->history()->session(), id) == emojiId;
 		});
 		reaction.insert("chosen", own);
 		reactions.replace(i, reaction);

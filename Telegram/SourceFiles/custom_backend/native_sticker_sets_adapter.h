@@ -15,6 +15,22 @@ class Session;
 
 namespace CustomBackend::StickerSets {
 
+struct ReactionSlotDoc final {
+	DocumentId id = 0;
+	QString emoji;
+	QString url;
+	int width = 512;
+	int height = 512;
+	int64 size = 0;
+};
+
+enum class ReactionSlot {
+	Appear,
+	Select,
+	Center,
+	Around,
+};
+
 struct Item final {
 	DocumentId id = 0;
 	QString emoji;
@@ -26,6 +42,11 @@ struct Item final {
 	uint64 setId = 0;
 	bool sticker = false;
 	bool textColor = false;
+	bool standard = false;
+	std::optional<ReactionSlotDoc> appearAnimation;
+	std::optional<ReactionSlotDoc> selectAnimation;
+	std::optional<ReactionSlotDoc> centerIcon;
+	std::optional<ReactionSlotDoc> aroundAnimation;
 };
 
 [[nodiscard]] std::optional<Item> ParseItem(
@@ -41,6 +62,10 @@ struct Item final {
 not_null<DocumentData*> Register(
 	not_null<Main::Session*> session,
 	const Item &item);
+not_null<DocumentData*> RegisterReactionSlot(
+	not_null<Main::Session*> session,
+	const ReactionSlotDoc &doc,
+	ReactionSlot slot);
 [[nodiscard]] std::optional<Item> Find(
 	not_null<Main::Session*> session,
 	DocumentId documentId);
@@ -50,6 +75,10 @@ not_null<DocumentData*> Register(
 
 void Load(not_null<Main::Session*> session);
 void Reload(not_null<Main::Session*> session);
+[[nodiscard]] std::vector<std::pair<QString, not_null<DocumentData*>>>
+ReactionEffectsByEmoji(not_null<Main::Session*> session);
+[[nodiscard]] std::vector<std::pair<QString, not_null<DocumentData*>>>
+AnimatedEmojiDocuments(not_null<Main::Session*> session);
 [[nodiscard]] rpl::producer<> Updated(not_null<Main::Session*> session);
 void ApplyEvent(not_null<Main::Session*> session, const QJsonObject &state);
 

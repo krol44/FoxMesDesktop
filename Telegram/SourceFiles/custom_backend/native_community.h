@@ -25,6 +25,7 @@ namespace CustomBackend::Community {
 	bool member = true);
 
 [[nodiscard]] MTPChatFull ChannelFull(
+	not_null<Main::Session*> session,
 	const QJsonObject &chat,
 	qint64 me,
 	const MTPPeerNotifySettings &notify,

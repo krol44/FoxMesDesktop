@@ -9,6 +9,7 @@ This file is part of FoxMes Desktop.
 #include "custom_backend/api_client.h"
 #include "custom_backend/native_bridge.h"
 #include "custom_backend/native_community.h"
+#include "custom_backend/native_reactions_adapter.h"
 #include "custom_backend/native_mtp_router.h"
 #include "custom_backend/native_runtime.h"
 #include "custom_backend/native_topic_channels.h"
@@ -173,6 +174,7 @@ void MergeProfile(const Context &context, const QJsonObject &profile) {
 	const auto chatId = chat.value("id").toVariant().toLongLong();
 	return MTP_messages_chatFull(
 		Community::ChannelFull(
+			&bridge->session(),
 			TopicChannels::WithDiscussion(chat),
 			context.me,
 			bridge->communityNotifySettings(chatId, chat),
@@ -438,9 +440,8 @@ void SetAvailableReactions(const Context &context, Reader &reader) {
 	}, [&](const MTPDchatReactionsSome &data) {
 		auto ids = QJsonArray();
 		for (const auto &reaction : data.vreactions().v) {
-			if (reaction.type() == mtpc_reactionCustomEmoji) {
-				ids.push_back(double(
-					reaction.c_reactionCustomEmoji().vdocument_id().v));
+			if (const auto id = Reactions::CatalogIdFor(context.session.get(), reaction)) {
+				ids.push_back(double(id));
 			}
 		}
 		setting.insert("type", u"some"_q);

@@ -595,7 +595,8 @@ private:
         const QString &text,
         const EntitiesInText &entities,
         ReplyTarget replyTo,
-        MsgId localMessageId);
+        MsgId localMessageId,
+        EffectId effectId = 0);
     [[nodiscard]] HistoryItem *createPendingFileMessage(
         History *history,
         const UploadSpec &file,
@@ -604,7 +605,8 @@ private:
         const LocalAttachment &local,
         uint64 groupedId,
         int mediaTtlSeconds,
-        std::shared_ptr<Data::DocumentMedia> &keepMedia);
+        std::shared_ptr<Data::DocumentMedia> &keepMedia,
+        EffectId effectId = 0);
     void rememberPendingSend(
         not_null<HistoryItem*> item,
         QString clientNonce,
@@ -640,6 +642,7 @@ private:
         LocalAttachment localAttachment;
         std::shared_ptr<Data::DocumentMedia> localMedia;
         std::function<void()> cancelUpload;
+        SendOptions sendOptions;
         bool inFlight = false;
         bool committing = false;
         bool cancelledAfterCommit = false;

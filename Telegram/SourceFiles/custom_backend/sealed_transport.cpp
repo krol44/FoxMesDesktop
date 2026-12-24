@@ -827,7 +827,9 @@ void Session::bind(bool clockRetried) {
 			return;
 		}
 		if (status != 200) {
-			strong->bound(generation, std::nullopt, 0, status == 401);
+			const auto unauth = (status == 401)
+				|| (rejection == u"unauthorized"_q);
+			strong->bound(generation, std::nullopt, 0, unauth);
 			return;
 		}
 		const auto object = QJsonDocument::fromJson(body).object();
