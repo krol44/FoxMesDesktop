@@ -11,6 +11,7 @@ This file is part of FoxMes Desktop.
 #include "base/unixtime.h"
 #include "core/application.h"
 #include "custom_backend/native_channels_adapter.h"
+#include "custom_backend/native_report_adapter.h"
 #include "custom_backend/native_chat_request_adapter.h"
 #include "custom_backend/native_conference_adapter.h"
 #include "custom_backend/native_contacts_adapter.h"
@@ -111,6 +112,7 @@ bool Intercepts(const SerializedRequest &request) {
 		|| ChatRequests::Intercepts(request)
 		|| TopicChannels::Intercepts(request)
 		|| StickerSets::Intercepts(request)
+		|| Reports::Intercepts(request)
 		|| Channels::Intercepts(request);
 }
 
@@ -138,6 +140,8 @@ void Intercept(
 		TopicChannels::Intercept(instance, requestId, request);
 	} else if (StickerSets::Intercepts(request)) {
 		StickerSets::Intercept(instance, requestId, request);
+	} else if (Reports::Intercepts(request)) {
+		Reports::Intercept(instance, requestId, request);
 	} else {
 		Channels::Intercept(instance, requestId, request);
 	}

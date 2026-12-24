@@ -148,7 +148,7 @@ struct Store {
 	auto flags = MTPDpeerSettings::Flags();
 	auto month = QString();
 	if (state.kind == Kind::Incoming) {
-		flags |= Flag::f_block_contact;
+		flags |= Flag::f_block_contact | Flag::f_report_spam;
 	}
 	if (state.kind != Kind::Accepted) {
 		const auto i = store.registered.find(userId);

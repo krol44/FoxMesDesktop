@@ -175,6 +175,8 @@ PRIVATE
     custom_backend/native_conference_adapter.h
     custom_backend/native_channels_adapter.cpp
     custom_backend/native_channels_adapter.h
+    custom_backend/native_report_adapter.cpp
+    custom_backend/native_report_adapter.h
     custom_backend/native_community.cpp
     custom_backend/native_community.h
     custom_backend/native_topic_channels.cpp
