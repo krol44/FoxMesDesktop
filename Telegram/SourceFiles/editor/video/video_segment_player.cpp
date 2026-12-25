@@ -49,7 +49,7 @@ void SegmentPlayer::start() {
 	auto loader = _path.isEmpty()
 		? MakeBytesLoader(_content)
 		: MakeFileLoader(_path);
-	if (!loader) {
+	if (!loader || loader->size() <= 0) {
 		return;
 	}
 	_instance = std::make_unique<Instance>(
@@ -217,6 +217,11 @@ void SegmentPlayer::handleUpdate(Media::Streaming::Update &&update) {
 }
 
 void SegmentPlayer::handleError() {
+	LOG(("Streaming Error: segment player failed, path: %1, audio: %2, "
+		"retrying: %3"
+		).arg(_path
+		).arg(_options.audio
+		).arg(_sound && !_soundFailed && !_options.audio));
 	_instance = nullptr;
 	if (_sound && !_soundFailed && !_options.audio) {
 		_soundFailed = true;

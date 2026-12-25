@@ -158,7 +158,8 @@ MTPChat Channel(const QJsonObject &chat, qint64 me, bool member) {
 		MTPlong(),
 		MTPlong(),
 		MTPlong(),
-		MTPlong());
+		MTPlong(),
+		MTPint());
 }
 
 MTPChatFull ChannelFull(
@@ -256,7 +257,8 @@ MTPChatFull ChannelFull(
 		MTPint(),
 		MTPlong(),
 		MTPProfileTab(),
-		MTPlong());
+		MTPlong(),
+		MTPShareTheme());
 }
 
 MTPChannelParticipant Participant(const QJsonObject &member, qint64 me) {

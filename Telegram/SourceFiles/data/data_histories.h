@@ -78,6 +78,7 @@ public:
 		not_null<History*> history,
 		Fn<void()> callback = nullptr);
 	void dialogEntryApplied(not_null<History*> history);
+	[[nodiscard]] bool dialogEntryQueued(not_null<History*> history) const;
 	void changeDialogUnreadMark(not_null<History*> history, bool unread);
 	void changeSublistUnreadMark(
 		not_null<Data::SavedSublist*> sublist,
@@ -141,6 +142,8 @@ public:
 	}
 
 	void checkTopicCreated(FullMsgId rootId, MsgId realRoot);
+	void checkReplyTargetSent(FullMsgId localId, MsgId realId);
+	void discardCreatingTopic(not_null<History*> history, MsgId rootId);
 	[[nodiscard]] FullMsgId convertTopicReplyToId(
 		not_null<History*> history,
 		FullMsgId replyToId) const;
@@ -172,7 +175,7 @@ private:
 	};
 	struct DelayedByTopicMessage {
 		uint64 randomId = 0;
-		FullMsgId replyTo;
+		FullReplyTo replyTo;
 		Fn<PreparedMessage(not_null<History*>, FullReplyTo)> message;
 		Fn<void(const MTPUpdates&, const MTP::Response&)> done;
 		Fn<void(const MTP::Error&, const MTP::Response&)> fail;
@@ -253,6 +256,9 @@ private:
 		FullMsgId,
 		std::vector<DelayedByTopicMessage>> _creatingTopics;
 	base::flat_map<FullMsgId, MsgId> _createdTopicIds;
+	base::flat_map<
+		FullMsgId,
+		std::vector<DelayedByTopicMessage>> _delayedByReplyTarget;
 	base::flat_set<mtpRequestId> _creatingTopicRequests;
 
 	base::flat_map<

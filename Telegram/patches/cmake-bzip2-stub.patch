@@ -2,10 +2,10 @@ diff --git a/external/CMakeLists.txt b/external/CMakeLists.txt
 index ce7e67d..8f79878 100644
 --- a/external/CMakeLists.txt
 +++ b/external/CMakeLists.txt
-@@ -15,6 +15,7 @@ add_checked_subdirectory(ada)
+@@ -12,6 +12,7 @@ endmacro()
+ 
  add_checked_subdirectory(angle)
  add_checked_subdirectory(auto_updates)
- add_checked_subdirectory(boost)
 +add_checked_subdirectory(bzip2_stub)
  if (add_cld3_library)
      add_checked_subdirectory(cld3)

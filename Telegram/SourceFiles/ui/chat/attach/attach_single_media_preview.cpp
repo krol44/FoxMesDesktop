@@ -7,10 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/chat/attach/attach_single_media_preview.h"
 
-#include "editor/photo_editor_common.h"
-#include "ui/chat/attach/attach_prepare.h"
 #include "core/mime_type.h"
+#include "editor/photo_editor_common.h"
 #include "lottie/lottie_single_player.h"
+#include "ui/chat/attach/attach_prepare.h"
 
 namespace Ui {
 
@@ -65,8 +65,7 @@ SingleMediaPreview *SingleMediaPreview::Create(
 	result->setModifyAllowed(
 		file.canEditVideo() || file.hasAudioEditScene());
 	result->setCanShowHighQualityBadge(file.canUseHighQualityPhoto());
-	result->setCanShowAnimatedBadge(file.hasAnimatedEditScene()
-		&& !file.hasAudioEditScene());
+	result->setCanShowAnimatedBadge(file.hasSilentAnimatedEdit());
 	result->setVideoQuality(file.videoQuality());
 	return result;
 }

@@ -54,7 +54,7 @@ ScreenSharingQuality::ScreenSharingQuality(QWidget *parent, Fn<bool()> active,
 	_infoButton->setClickedCallback([=] { showStatistics(); });
 	_infoButton->setAccessibleName(u"Screen sharing statistics"_q);
 	_infoButton->paintRequest() | rpl::on_next([=] {
-		Painter p(_infoButton);
+		QPainter p(_infoButton);
 		auto quality = PainterHighQualityEnabler(p);
 		p.setBrush(Qt::NoBrush);
 		p.setPen(_infoButton->isOver() ? st::groupCallActiveFg : st::groupCallMemberNotJoinedStatus);
@@ -194,28 +194,21 @@ void ScreenSharingQuality::showMenu() {
 		st::callDeviceSelectionMenu);
 	_menu->deleteOnHide(false);
 	for (auto i = 0; i != int(kLabels.size()); ++i) {
-		const auto action = new QAction(QualityLabel(i), _menu->menu());
-		QObject::connect(action, &QAction::triggered, this, [=] {
+		const auto item = _menu->addAction(QualityLabel(i), [=] {
 			_select(i);
 			_current = {};
 			_pending = false;
 			++_requestGeneration;
 			update();
-		}, Qt::QueuedConnection);
-		action->setCheckable(true);
-		action->setChecked(i == _quality());
-		_menu->addAction(base::make_unique_q<Ui::Menu::Action>(
-			_menu->menu(),
-			_menu->st().menu,
-			action,
-			nullptr,
-			nullptr));
+		});
+		item->setCheckable(true);
+		item->setChecked(i == _quality());
 	}
 	_menu->setForcedVerticalOrigin(Ui::PopupMenu::VerticalOrigin::Bottom);
 	_menu->popup(mapToGlobal(QPoint(0, 0)));
 }
 void ScreenSharingQuality::paintEvent(QPaintEvent *event) {
-	Painter p(this);
+	QPainter p(this);
 	auto quality = PainterHighQualityEnabler(p);
 	p.setPen(Qt::NoPen);
 	p.setBrush(isOver() ? st::groupCallMenuBgOver : st::groupCallMembersBg);

@@ -445,11 +445,11 @@ void Loader::sendNext() {
 		return;
 	}
 	while (int(_sent.size()) < kMaxParallelRequests) {
-		const auto offset = _queued.take();
-		if (!offset) {
+		const auto entry = _queued.take();
+		if (!entry) {
 			return;
 		}
-		send(*offset);
+		send(entry->value);
 	}
 }
 

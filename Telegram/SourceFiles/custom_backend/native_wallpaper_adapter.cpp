@@ -630,7 +630,7 @@ MTPWallPaper NativePaper(not_null<Main::Session*> session, const QJsonObject &st
     if (kind == u"pattern"_q) {
         auto colors = std::vector<QColor>();
         for (const auto &color : object.value("colors").toArray()) colors.push_back(QColor::fromRgb(color.toInt()));
-        parsed = parsed->withBackgroundColors(colors).withGradientRotation(object.value("rotation").toInt()).withPatternIntensity(state.value("intensity").toInt());
+        parsed = parsed->withUrlParams({ { u"rotation"_q, QString::number(object.value("rotation").toInt()) } }).withBackgroundColors(colors).withPatternIntensity(state.value("intensity").toInt());
     }
     return MTP_wallPaper(data.vid(), MTP_flags(data.vflags().v | MTPDwallPaper::Flag::f_settings),
         data.vaccess_hash(), data.vslug(), data.vdocument(), WithChoice(*parsed, state).mtpSettings());

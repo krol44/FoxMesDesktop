@@ -7,6 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "media/media_video_canvas.h"
+
+struct AVCodecContext;
+
 namespace Media::Encode {
 
 struct AnimatedEntity {
@@ -24,10 +28,12 @@ struct AnimatedEntity {
 	};
 
 	Kind kind = Kind::Lottie;
+	QString path;
 	QByteArray bytes;
 	QRectF geometry;
 	float64 rotation = 0.;
 	bool flipped = false;
+	bool round = false;
 	std::optional<Cutout> cutout;
 
 	crl::time from = 0;
@@ -65,6 +71,8 @@ struct VideoSource {
 	enum class Mode {
 		Mp4,
 		WebmSticker,
+		RoundVideoPrefix,
+		RoundVideoSend,
 	};
 
 	QString path;
@@ -92,6 +100,10 @@ struct VideoSource {
 	float64 fpsLimit = 0.;
 
 	crl::time coverPosition = -1;
+
+	std::optional<CanvasBackground> canvas;
+
+	QRect canvasMediaRect;
 
 	std::vector<MusicTrack> music;
 };
@@ -125,6 +137,8 @@ struct SourceInfo {
 	int64 audioBitrate = 0;
 	int audioChannels = 0;
 	bool videoRemuxable = false;
+	bool videoH264 = false;
+	bool videoYuv420 = false;
 	bool audioRemuxable = false;
 	bool hasAudio = false;
 
@@ -158,7 +172,13 @@ struct TranscodeResult {
 	const VideoSource &source,
 	Fn<bool(float64)> progress = nullptr);
 
+void SetupRoundVideoEncoder(not_null<AVCodecContext*> encoder);
+
 [[nodiscard]] SourceInfo ProbeSource(const QString &path);
+
+[[nodiscard]] bool IsFaststartMp4(const QString &path);
+
+[[nodiscard]] bool CanSkipTranscode(const VideoSource &source);
 
 // Zero when nothing can be guessed.
 [[nodiscard]] int64 EstimateTranscodedSize(

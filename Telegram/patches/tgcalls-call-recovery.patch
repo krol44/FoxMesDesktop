@@ -1,28 +1,21 @@
---- a/tgcalls/NetworkManager.cpp
-+++ b/tgcalls/NetworkManager.cpp
-@@ -293,7 +293,7 @@
-         }
-         
-         int64_t currentTimestamp = rtc::TimeMillis();
--        const int64_t maxTimeout = 20000;
-+        const int64_t maxTimeout = 90000;
-         
-         if (strong->_lastNetworkActivityMs + maxTimeout < currentTimestamp) {
-             NetworkManager::State emitState;
+diff --git a/tgcalls/v2/InstanceNetworking.h b/tgcalls/v2/InstanceNetworking.h
+index 449bb14..419b402 100644
 --- a/tgcalls/v2/InstanceNetworking.h
 +++ b/tgcalls/v2/InstanceNetworking.h
-@@ -158,6 +158,8 @@
+@@ -161,6 +161,8 @@ public:
      virtual void start() = 0;
      virtual void stop() = 0;
  
 +    // Returns false for transports without ICE (for example direct channels).
 +    virtual bool restartIce() { return false; }
      virtual PeerIceParameters getLocalIceParameters() = 0;
-     virtual std::unique_ptr<rtc::SSLFingerprint> getLocalFingerprint() = 0;
-     virtual void setRemoteParams(PeerIceParameters const &remoteIceParameters, rtc::SSLFingerprint *fingerprint, std::string const &sslSetup) = 0;
+     virtual std::unique_ptr<webrtc::SSLFingerprint> getLocalFingerprint() = 0;
+     virtual void setRemoteParams(PeerIceParameters const &remoteIceParameters, webrtc::SSLFingerprint *fingerprint, std::string const &sslSetup) = 0;
+diff --git a/tgcalls/v2/InstanceV2Impl.cpp b/tgcalls/v2/InstanceV2Impl.cpp
+index ecf1665..f922e27 100644
 --- a/tgcalls/v2/InstanceV2Impl.cpp
 +++ b/tgcalls/v2/InstanceV2Impl.cpp
-@@ -1734,6 +1734,15 @@
+@@ -1853,6 +1853,15 @@ public:
                  sslSetup = initialSetup->fingerprints[0].setup;
              }
  
@@ -38,7 +31,7 @@
              _networking->perform([threads = _threads, remoteIceParameters = std::move(remoteIceParameters), fingerprint = std::move(fingerprint), sslSetup = std::move(sslSetup)](InstanceNetworking *networking) {
                  networking->setRemoteParams(remoteIceParameters, fingerprint.get(), sslSetup);
              });
-@@ -1879,6 +1888,33 @@
+@@ -1998,6 +2007,33 @@ public:
          }
  
          _networkState = state;
@@ -72,7 +65,7 @@
          _stateUpdated(mappedState);
      }
  
-@@ -2272,6 +2308,9 @@
+@@ -2389,6 +2425,9 @@ private:
  
      int64_t _startTimestamp = 0;
      bool _hasBeenConnected = false;
@@ -80,33 +73,27 @@
 +    uint64_t _iceRecoveryGeneration = 0;
 +    std::string _remoteIceUfrag;
  
-     absl::optional<NetworkStateLogRecord> _currentNetworkStateLogRecord;
+     std::optional<NetworkStateLogRecord> _currentNetworkStateLogRecord;
      std::vector<StateLogRecord<NetworkStateLogRecord>> _networkStateLogRecords;
+diff --git a/tgcalls/v2/InstanceV2ReferenceImpl.cpp b/tgcalls/v2/InstanceV2ReferenceImpl.cpp
+index c37f0a5..825c11b 100644
 --- a/tgcalls/v2/InstanceV2ReferenceImpl.cpp
 +++ b/tgcalls/v2/InstanceV2ReferenceImpl.cpp
-@@ -842,7 +842,7 @@
+@@ -1139,7 +1139,7 @@ public:
              }
  
-             int64_t currentTimestamp = rtc::TimeMillis();
+             int64_t currentTimestamp = webrtc::TimeMillis();
 -            const int64_t maxTimeout = 20000;
 +            const int64_t maxTimeout = 90000;
  
              if (!strong->_isConnected && !strong->_isFailed && strong->_lastDisconnectedTimestamp + maxTimeout < currentTimestamp) {
                  RTC_LOG(LS_INFO) << "InstanceV2ReferenceImpl: connection timeout " << (currentTimestamp - strong->_lastDisconnectedTimestamp) << " ms";
---- a/tgcalls/v2/NativeNetworkingImpl.h
-+++ b/tgcalls/v2/NativeNetworkingImpl.h
-@@ -62,6 +62,7 @@
-     virtual void start() override;
-     virtual void stop() override;
- 
-+    virtual bool restartIce() override;
-     virtual PeerIceParameters getLocalIceParameters() override;
-     virtual std::unique_ptr<rtc::SSLFingerprint> getLocalFingerprint() override;
-     virtual void setRemoteParams(PeerIceParameters const &remoteIceParameters, rtc::SSLFingerprint *fingerprint, std::string const &sslSetup) override;
+diff --git a/tgcalls/v2/NativeNetworkingImpl.cpp b/tgcalls/v2/NativeNetworkingImpl.cpp
+index 668fb38..8cda821 100644
 --- a/tgcalls/v2/NativeNetworkingImpl.cpp
 +++ b/tgcalls/v2/NativeNetworkingImpl.cpp
-@@ -767,6 +767,22 @@
-     _localCertificate = rtc::RTCCertificateGenerator::GenerateCertificate(rtc::KeyParams(rtc::KT_ECDSA), absl::nullopt);
+@@ -489,6 +489,22 @@ void NativeNetworkingImpl::stop() {
+     _localCertificate = webrtc::RTCCertificateGenerator::GenerateCertificate(webrtc::KeyParams(webrtc::KT_ECDSA), std::nullopt);
  }
  
 +bool NativeNetworkingImpl::restartIce() {
@@ -115,9 +102,9 @@
 +        return false;
 +    }
 +    _localIceParameters = PeerIceParameters(
-+        rtc::CreateRandomString(cricket::ICE_UFRAG_LENGTH),
-+        rtc::CreateRandomString(cricket::ICE_PWD_LENGTH), true);
-+    _transportChannel->SetIceParameters(cricket::IceParameters(
++        webrtc::CreateRandomString(webrtc::ICE_UFRAG_LENGTH),
++        webrtc::CreateRandomString(webrtc::ICE_PWD_LENGTH), true);
++    _transportChannel->SetIceParameters(webrtc::IceParameters(
 +        _localIceParameters.ufrag,
 +        _localIceParameters.pwd,
 +        _localIceParameters.supportsRenomination));
@@ -128,12 +115,24 @@
  PeerIceParameters NativeNetworkingImpl::getLocalIceParameters() {
      return _localIceParameters;
  }
-@@ -845,7 +861,7 @@
+@@ -573,7 +589,7 @@ void NativeNetworkingImpl::checkConnectionTimeout() {
          }
  
-         int64_t currentTimestamp = rtc::TimeMillis();
+         int64_t currentTimestamp = webrtc::TimeMillis();
 -        const int64_t maxTimeout = 20000;
 +        const int64_t maxTimeout = 90000;
  
          if (!strong->_isConnected && strong->_lastDisconnectedTimestamp + maxTimeout < currentTimestamp) {
              RTC_LOG(LS_INFO) << "NativeNetworkingImpl timeout " << (currentTimestamp - strong->_lastDisconnectedTimestamp) << " ms";
+diff --git a/tgcalls/v2/NativeNetworkingImpl.h b/tgcalls/v2/NativeNetworkingImpl.h
+index b966130..907cb60 100644
+--- a/tgcalls/v2/NativeNetworkingImpl.h
++++ b/tgcalls/v2/NativeNetworkingImpl.h
+@@ -64,6 +64,7 @@ public:
+     virtual void start() override;
+     virtual void stop() override;
+ 
++    virtual bool restartIce() override;
+     virtual PeerIceParameters getLocalIceParameters() override;
+     virtual std::unique_ptr<webrtc::SSLFingerprint> getLocalFingerprint() override;
+     virtual void setRemoteParams(PeerIceParameters const &remoteIceParameters, webrtc::SSLFingerprint *fingerprint, std::string const &sslSetup) override;

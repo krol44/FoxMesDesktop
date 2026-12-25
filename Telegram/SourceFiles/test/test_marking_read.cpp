@@ -5,7 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
-#ifdef _DEBUG
+#if defined _DEBUG || defined TDESKTOP_RELEASE_TEST_HARNESS
 
 #include "test/test_marking_read.h"
 
@@ -26,13 +26,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Test {
 namespace {
-
-[[nodiscard]] bool LeverHeld(const MarkingReadReading &reading) {
-	return reading.refusal.isEmpty()
-		&& !reading.markingAsRead
-		&& !reading.isHidden
-		&& reading.isMinimized;
-}
 
 [[nodiscard]] QString BoundRefusal(const MarkingReadReading &reading) {
 	const auto why = [&] {
@@ -159,6 +152,13 @@ struct State {
 }
 
 } // namespace
+
+bool LeverHeld(const MarkingReadReading &reading) {
+	return reading.refusal.isEmpty()
+		&& !reading.markingAsRead
+		&& !reading.isHidden
+		&& reading.isMinimized;
+}
 
 MarkingReadReading ReadMainWindowMarking(Window::Controller *controller) {
 	auto result = MarkingReadReading();
@@ -494,4 +494,4 @@ void AppendMainWindowNotMarkingReadSelfTest(not_null<Runner*> runner) {
 
 } // namespace Test
 
-#endif // _DEBUG
+#endif // _DEBUG || TDESKTOP_RELEASE_TEST_HARNESS

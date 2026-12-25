@@ -19,13 +19,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
+#include "mainwidget.h"
 #include "platform/platform_translate_provider.h"
 #include "settings/settings_common.h"
 #include "spellcheck/spellcheck_types.h"
 #include "storage/localstorage.h"
 #include "ui/accessible/ui_accessible_item.h"
 #include "ui/boxes/choose_language_box.h"
-#include "ui/boxes/confirm_box.h"
 #include "ui/effects/ripple_animation.h"
 #include "ui/text/text_entity.h"
 #include "ui/text/text_options.h"
@@ -45,8 +45,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/vertical_list.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
-#include "mainwidget.h"
-#include "mainwindow.h"
 
 #include "styles/style_boxes.h"
 #include "styles/style_chat_helpers.h"
@@ -101,7 +99,12 @@ public:
 	int accessibilityChildColumnCount(int row) const override;
 	QAccessible::Role accessibilityChildSubItemRole() const override;
 	QString accessibilityChildSubItemName(int row, int column) const override;
-	QString accessibilityChildSubItemValue(int row, int column) const override;
+	QString accessibilityChildSubItemDescription(
+		int row,
+		int column) const override;
+	QString accessibilityChildSubItemIdentifier(
+		int row,
+		int column) const override;
 	bool accessibilityChildSupportsActions(int index) const override;
 	quintptr accessibilityChildIdentity(int index) const override;
 	int accessibilityChildIndexByIdentity(quintptr identity) const override;
@@ -279,8 +282,8 @@ std::pair<Languages, Languages> PrepareLists() {
 	if (recent.empty() || recent.front().id != current) {
 		if (ranges::find(official, current, projId) == end(official)) {
 			const auto generate = [&] {
-				const auto name = (current == "#custom")
-					? "Custom lang pack"
+				const auto name = (current == Lang::CustomLanguageId())
+					? tr::lng_languages_custom(tr::now)
 					: Lang::GetInstance().name();
 				return Language{
 					current,
@@ -973,7 +976,7 @@ int Rows::countAvailableWidth() const {
 }
 
 void Rows::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	const auto clip = e->rect();
 
@@ -1025,7 +1028,7 @@ void Rows::paintEvent(QPaintEvent *e) {
 		if (hasMenu(&row)) {
 			p.setOpacity(1.);
 			if (selected && row.removed) {
-				PainterHighQualityEnabler hq(p);
+				auto hq = PainterHighQualityEnabler(p);
 				p.setPen(Qt::NoPen);
 				p.setBrush(st::windowBgOver);
 				p.drawEllipse(menu);
@@ -1044,7 +1047,7 @@ void Rows::paintEvent(QPaintEvent *e) {
 }
 
 QAccessible::Role Rows::accessibilityRole() {
-	return QAccessible::List;
+	return QAccessible::Grouping;
 }
 
 Qt::FocusPolicy Rows::accessibilityFocusPolicy() {
@@ -1099,7 +1102,9 @@ QAccessible::Role Rows::accessibilityChildSubItemRole() const {
 	return QAccessible::Cell;
 }
 
-QString Rows::accessibilityChildSubItemName(int row, int column) const {
+QString Rows::accessibilityChildSubItemDescription(
+		int row,
+		int column) const {
 	if (column == 0) {
 		return tr::lng_sr_languages_column_native(tr::now);
 	} else if (column == 1) {
@@ -1108,7 +1113,18 @@ QString Rows::accessibilityChildSubItemName(int row, int column) const {
 	return {};
 }
 
-QString Rows::accessibilityChildSubItemValue(int row, int column) const {
+QString Rows::accessibilityChildSubItemIdentifier(
+		int row,
+		int column) const {
+	if (column == 0) {
+		return u"native_name"_q;
+	} else if (column == 1) {
+		return u"name"_q;
+	}
+	return {};
+}
+
+QString Rows::accessibilityChildSubItemName(int row, int column) const {
 	if (row < 0 || row >= count()) {
 		return {};
 	}

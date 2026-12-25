@@ -10,18 +10,18 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/mime_type.h" // Core::IsMimeSticker.
 #include "lang/lang_keys.h"
 #include "ui/chat/attach/attach_prepare.h"
+#include "ui/effects/spoiler_mess.h"
 #include "ui/image/image_prepare.h"
 #include "ui/text/format_values.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/buttons.h"
-#include "ui/effects/spoiler_mess.h"
-#include "ui/ui_utility.h"
 #include "ui/painter.h"
 #include "ui/power_saving.h"
-#include "base/call_delayed.h"
+#include "ui/ui_utility.h"
+
+#include "styles/style_boxes.h"
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
-#include "styles/style_boxes.h"
 #include "styles/style_chat_style.h"
 
 #include <QtCore/QFileInfo>
@@ -47,13 +47,16 @@ AlbumThumbnail::AlbumThumbnail(
 	|| file.hasAudioEditScene())
 , _canEditVideo(file.canEditVideo())
 , _canShowHighQualityBadge(file.canUseHighQualityPhoto())
-, _canShowAnimatedBadge(file.hasAnimatedEditScene()
-	&& !file.hasAudioEditScene())
+, _canShowAnimatedBadge(file.hasSilentAnimatedEdit())
 , _videoQuality(file.videoQuality())
 , _ttlSeconds(file.ttlSeconds)
 , _isCompressedSticker(Core::IsMimeSticker(file.information->filemime))
 , _repaint(std::move(repaint))
-, _repaintRect(std::move(repaintRect)) {
+, _repaintRect(std::move(repaintRect))
+, _selectCheck(_st.files.selectCheck, _repaint)
+, _selectable(!_isCompressedSticker
+	&& !file.archive
+	&& !file.path.isEmpty()) {
 	Expects(!_fullPreview.isNull());
 
 	moveToLayout(layout);
@@ -152,18 +155,14 @@ AlbumThumbnail::AlbumThumbnail(
 	_editMedia.create(parent, _st.files.buttonFile);
 	_deleteMedia.create(parent, _st.files.buttonFile);
 
-	const auto duration = st::historyAttach.ripple.hideDuration;
-	_editMedia->setClickedCallback([=] {
-		// Guarded by the button, which dies with this thumbnail, so the
-		// delayed edit is dropped instead of firing for a thumb that is gone.
-		base::call_delayed(duration, _editMedia.data(), editCallback);
-	});
+	_editMedia->setClickedCallback(editCallback);
 	_deleteMedia->setClickedCallback(deleteCallback);
 
 	_editMedia->setIconOverride(&_st.files.buttonFileEdit);
 	_deleteMedia->setIconOverride(&_st.files.buttonFileDelete);
 
 	setSpoiler(file.spoiler);
+	setSelected(file.selected, anim::type::instant);
 	setButtonVisible(false);
 }
 
@@ -188,6 +187,18 @@ void AlbumThumbnail::setCaption(const TextWithTags &caption) {
 		kMarkupTextOptions,
 		_captionContext);
 	_repaint();
+}
+
+void AlbumThumbnail::setSelected(bool selected, anim::type animated) {
+	_selectCheck.setChecked(selected, animated);
+}
+
+bool AlbumThumbnail::selected() const {
+	return _selectCheck.checked();
+}
+
+bool AlbumThumbnail::selectable() const {
+	return _selectable;
 }
 
 bool AlbumThumbnail::hasSpoiler() const {
@@ -219,10 +230,22 @@ void AlbumThumbnail::animateLayoutToInitial() {
 }
 
 void AlbumThumbnail::moveToLayout(const GroupMediaLayout &layout) {
-	using namespace Images;
-
 	animateLayoutToInitial();
 	_layout = layout;
+	prepareAlbumImage();
+}
+
+void AlbumThumbnail::setReorderOnly() {
+	_reorderOnly = true;
+}
+
+void AlbumThumbnail::setAlbumImage(QImage image) {
+	_fullPreview = std::move(image);
+	prepareAlbumImage();
+}
+
+void AlbumThumbnail::prepareAlbumImage() {
+	using namespace Images;
 
 	const auto width = _layout.geometry.width();
 	const auto height = _layout.geometry.height();
@@ -336,6 +359,9 @@ void AlbumThumbnail::paintInAlbum(
 		p.setOpacity(1.);
 	}
 
+	if (_reorderOnly) {
+		return;
+	}
 	_lastRectOfButtons = paintButtons(
 		p,
 		geometry,
@@ -363,7 +389,7 @@ void AlbumThumbnail::paintPlayVideo(QPainter &p, QRect geometry) {
 		innerSize,
 		innerSize);
 	{
-		PainterHighQualityEnabler hq(p);
+		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush(st::msgDateImgBg);
 		p.drawEllipse(inner);
@@ -387,7 +413,7 @@ void AlbumThumbnail::prepareCache(QSize size, int shrink) {
 	}
 	_albumCache.fill(Qt::transparent);
 	{
-		Painter p(&_albumCache);
+		auto p = QPainter(&_albumCache);
 		const auto to = QRect(QPoint(), size).marginsRemoved(
 			{ shrink, shrink, shrink, shrink }
 		);
@@ -516,7 +542,7 @@ void AlbumThumbnail::drawSimpleFrame(QPainter &p, QRect to, QSize size) const {
 }
 
 void AlbumThumbnail::paintPhoto(
-		Painter &p,
+		QPainter &p,
 		int left,
 		int top,
 		int outerWidth,
@@ -533,7 +559,8 @@ void AlbumThumbnail::paintPhoto(
 		top,
 		pixmap.width() / pixmap.devicePixelRatio(),
 		pixmap.height() / pixmap.devicePixelRatio());
-	p.drawPixmapLeft(
+	Ui::DrawPixmapLeft(
+		p,
 		left + (st::sendMediaPreviewSize - size.width()) / 2,
 		top,
 		outerWidth,
@@ -571,7 +598,7 @@ void AlbumThumbnail::paintPhoto(
 }
 
 void AlbumThumbnail::paintFile(
-		Painter &p,
+		QPainter &p,
 		int left,
 		int top,
 		int outerWidth) {
@@ -586,9 +613,16 @@ void AlbumThumbnail::paintFile(
 	const auto textLeft = left + st.thumbSize + st.thumbSkip;
 
 	p.drawPixmap(left, top, _fileThumb);
+	const auto checkSize = _st.files.selectCheck.size;
+	_selectCheck.paint(
+		p,
+		left + st.thumbSize - checkSize,
+		top + st.thumbSize - checkSize,
+		outerWidth);
 	p.setFont(st::semiboldFont);
 	p.setPen(_st.files.nameFg);
-	p.drawTextLeft(
+	Ui::DrawTextLeft(
+		p,
 		textLeft,
 		top + st.nameTop,
 		outerWidth,
@@ -596,7 +630,8 @@ void AlbumThumbnail::paintFile(
 		_nameWidth);
 	p.setFont(st::normalFont);
 	p.setPen(_st.files.statusFg);
-	p.drawTextLeft(
+	Ui::DrawTextLeft(
+		p,
 		textLeft,
 		top + st.statusTop,
 		outerWidth,

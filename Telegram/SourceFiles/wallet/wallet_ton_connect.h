@@ -76,6 +76,8 @@ struct TonConnectEventRequest {
 struct TonConnectReply {
 	QByteArray challengeAnswer;
 	QByteArray body;
+	TimeId proofTimestamp = 0;
+	QByteArray proofSignature;
 };
 
 struct TonConnectKeyResult {
@@ -151,6 +153,12 @@ struct TonConnectSignData {
 	std::vector<TonConnectSignDataField> fields;
 };
 
+[[nodiscard]] std::optional<TonConnectTransfer> TonConnectTransferFromEngine(
+	const wallet_engine::SendRequest &request);
+[[nodiscard]] TonConnectSignData TonConnectSignDataFromEngine(
+	wallet_engine::TonConnectDerivedSession *session,
+	const wallet_engine::TonConnectSignDataRequest &request);
+
 enum class TonConnectRequestKind : uchar {
 	SendTransaction,
 	Invalid,
@@ -206,6 +214,7 @@ public:
 	void stop();
 
 	void apply(const MTPTonConnectSession &session);
+	void applyCreated(const MTPTonConnectSession &session);
 	void applyPendingDisconnect(const QVector<MTPlong> &ids);
 	[[nodiscard]] static TonConnectSessionInfo Parse(
 		const MTPTonConnectSession &session);
@@ -245,7 +254,8 @@ public:
 
 	void connect(
 		not_null<Window::SessionController*> controller,
-		TonConnectLink link);
+		TonConnectLink link,
+		std::shared_ptr<Main::SessionShow> show);
 
 	[[nodiscard]] TonConnectRequests &requests();
 

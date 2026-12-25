@@ -11,22 +11,23 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "lottie/lottie_icon.h"
 #include "platform/platform_window_title.h"
+#include "ui/chat/chat_style.h"
+#include "ui/chat/chat_theme.h"
+#include "ui/chat/message_bubble.h"
 #include "ui/text/text_options.h"
 #include "ui/text/text_utilities.h"
-#include "ui/empty_userpic.h"
 #include "ui/emoji_config.h"
+#include "ui/empty_userpic.h"
 #include "ui/painter.h"
 #include "ui/rect.h"
-#include "ui/chat/chat_theme.h"
-#include "ui/chat/chat_style.h"
-#include "ui/chat/message_bubble.h"
-#include "styles/style_chat_style.h"
-#include "styles/style_widgets.h"
-#include "styles/style_media_view.h"
+
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
+#include "styles/style_chat_style.h"
 #include "styles/style_dialogs.h"
 #include "styles/style_info.h"
+#include "styles/style_media_view.h"
+#include "styles/style_widgets.h"
 
 namespace Window {
 namespace Theme {
@@ -174,15 +175,12 @@ private:
 
 	void paintUserpic(int x, int y, Row::Type type, int index, QString letters);
 
-	void setTextPalette(const style::TextPalette &st);
-	void restoreTextPalette();
-
 	const Instance &_theme;
 	const style::palette &_palette;
 	const CurrentData _current;
 	const PreviewType _type;
 	Ui::ChatStyle _st;
-	Painter *_p = nullptr;
+	QPainter *_p = nullptr;
 
 	QRect _rect;
 	QRect _inner;
@@ -202,8 +200,6 @@ private:
 
 	int _historyBottom = 0;
 	std::vector<Bubble> _bubbles;
-
-	style::TextPalette _textPalette;
 
 };
 
@@ -428,10 +424,9 @@ QImage Generator::generate() {
 	result.fill(bg);
 
 	{
-		Painter p(&result);
-		PainterHighQualityEnabler hq(p);
+		auto p = QPainter(&result);
+		auto hq = PainterHighQualityEnabler(p);
 		_p = &p;
-		setTextPalette(st::defaultTextPalette);
 
 		_p->fillRect(_body, QColor(0, 0, 0));
 		_p->fillRect(_body, st::windowBg[_palette]);
@@ -493,6 +488,9 @@ void Generator::paintHistoryBackground() {
 	}
 	background = std::move(background).convertToFormat(
 		QImage::Format_ARGB32_Premultiplied);
+	if (background.isNull()) {
+		return;
+	}
 	background.setDevicePixelRatio(style::DevicePixelRatio());
 	_p->setClipRect(_history);
 	if (tiled) {
@@ -508,24 +506,29 @@ void Generator::paintHistoryBackground() {
 			width * repeatTimesX,
 			height * repeatTimesY,
 			QImage::Format_ARGB32_Premultiplied);
-		imageForTiled.setDevicePixelRatio(background.devicePixelRatio());
-		auto imageForTiledBytes = imageForTiled.bits();
-		auto bytesInLine = width * sizeof(uint32);
-		for (auto timesY = 0; timesY != repeatTimesY; ++timesY) {
-			auto imageBytes = background.constBits();
-			for (auto y = 0; y != height; ++y) {
-				for (auto timesX = 0; timesX != repeatTimesX; ++timesX) {
-					memcpy(imageForTiledBytes, imageBytes, bytesInLine);
-					imageForTiledBytes += bytesInLine;
+		if (imageForTiled.isNull()) {
+			tiled = false;
+		} else {
+			imageForTiled.setDevicePixelRatio(background.devicePixelRatio());
+			auto imageForTiledBytes = imageForTiled.bits();
+			auto bytesInLine = width * sizeof(uint32);
+			for (auto timesY = 0; timesY != repeatTimesY; ++timesY) {
+				auto imageBytes = background.constBits();
+				for (auto y = 0; y != height; ++y) {
+					for (auto timesX = 0; timesX != repeatTimesX; ++timesX) {
+						memcpy(imageForTiledBytes, imageBytes, bytesInLine);
+						imageForTiledBytes += bytesInLine;
+					}
+					imageBytes += background.bytesPerLine();
+					imageForTiledBytes += imageForTiled.bytesPerLine()
+						- (repeatTimesX * bytesInLine);
 				}
-				imageBytes += background.bytesPerLine();
-				imageForTiledBytes += imageForTiled.bytesPerLine()
-					- (repeatTimesX * bytesInLine);
 			}
+			_p->drawImage(_history.x(), _history.y() + fromy, imageForTiled);
 		}
-		_p->drawImage(_history.x(), _history.y() + fromy, imageForTiled);
-	} else {
-		PainterHighQualityEnabler hq(*_p);
+	}
+	if (!tiled) {
+		auto hq = PainterHighQualityEnabler(*_p);
 
 		auto fill = QSize(_topBar.width(), _body.height());
 		const auto rects = Ui::ComputeChatBackgroundRects(
@@ -614,7 +617,7 @@ void Generator::paintComposeArea() {
 	_p->setPen(pen);
 	_p->setBrush(Qt::NoBrush);
 
-	PainterHighQualityEnabler hq(*_p);
+	auto hq = PainterHighQualityEnabler(*_p);
 	const auto skipx = emojiIcon.width() / 4;
 	const auto skipy = emojiIcon.height() / 4;
 	const auto inner = QRect(
@@ -671,7 +674,7 @@ void Generator::paintDialogs() {
 	_p->setPen(pen);
 	_p->setBrush(st::dialogsFilter.textBg[_palette]);
 	{
-		PainterHighQualityEnabler hq(*_p);
+		auto hq = PainterHighQualityEnabler(*_p);
 		const auto radius = st::dialogsFilter.borderRadius
 			- (st::dialogsFilter.border / 2.);
 		_p->drawRoundedRect(
@@ -799,11 +802,21 @@ void Generator::paintRow(const Row &row) {
 		availableWidth -= icon.width() + st::dialogsUnreadPadding;
 	}
 	auto textRect = QRect(nameleft, texttop, availableWidth, st::dialogsTextFont->height);
-	setTextPalette(row.active ? st::dialogsTextPaletteActive : (row.selected ? st::dialogsTextPaletteOver : st::dialogsTextPalette));
+	const auto palette = _st.value(row.active
+		? st::dialogsTextPaletteActive
+		: row.selected
+		? st::dialogsTextPaletteOver
+		: st::dialogsTextPalette);
 	_p->setFont(st::dialogsTextFont);
 	_p->setPen(row.active ? st::dialogsTextFgActive[_palette] : (row.selected ? st::dialogsTextFgOver[_palette] : st::dialogsTextFg[_palette]));
-	row.text.drawElided(*_p, textRect.left(), textRect.top(), textRect.width(), textRect.height() / st::dialogsTextFont->height);
-	restoreTextPalette();
+	row.text.draw(
+		*_p,
+		{
+			.position = textRect.topLeft(),
+			.availableWidth = textRect.width(),
+			.palette = &palette,
+			.elisionLines = 1,
+		});
 
 	auto sendStateIcon = ([&row]() -> const style::icon* {
 		if (row.status == Status::Sent) {
@@ -940,10 +953,18 @@ void Generator::paintBubble(const Bubble &bubble) {
 	}
 
 	if (!bubble.text.isEmpty()) {
-		setTextPalette(bubble.outbg ? st::outTextPalette : st::inTextPalette);
+		const auto palette = _st.value(bubble.outbg
+			? st::outTextPalette
+			: st::inTextPalette);
 		_p->setPen(bubble.outbg ? st::historyTextOutFg[_palette] : st::historyTextInFg[_palette]);
 		_p->setFont(st::msgFont);
-		bubble.text.draw(*_p, trect.x(), trect.y(), trect.width());
+		bubble.text.draw(
+			*_p,
+			{
+				.position = trect.topLeft(),
+				.availableWidth = trect.width(),
+				.palette = &palette,
+			});
 	} else if (!bubble.waveform.isEmpty()) {
 		const auto &st = st::msgFileLayout;
 		auto nameleft = x + st.padding.left() + st.thumbSize + st.thumbSkip;
@@ -1007,7 +1028,12 @@ void Generator::paintBubble(const Bubble &bubble) {
 		auto status = bubble.outbg ? st::mediaOutFg[_palette] : st::mediaInFg[_palette];
 		_p->setFont(st::normalFont);
 		_p->setPen(status);
-		_p->drawTextLeft(nameleft, statustop, _rect.width(), bubble.wavestatus);
+		Ui::DrawTextLeft(
+			*_p,
+			nameleft,
+			statustop,
+			_rect.width(),
+			bubble.wavestatus);
 	}
 
 	_p->setFont(st::msgDateFont);
@@ -1104,24 +1130,6 @@ void Generator::paintHistoryShadows() {
 	_p->fillRect(_history.x(), _body.y(), st::lineWidth, _body.height(), st::shadowFg[_palette]);
 }
 
-void Generator::setTextPalette(const style::TextPalette &st) {
-	_textPalette.linkFg = st.linkFg[_palette].clone();
-	_textPalette.monoFg = st.monoFg[_palette].clone();
-	_textPalette.markBg = st.markBg[_palette].clone();
-	_textPalette.spoilerFg = st.spoilerFg[_palette].clone();
-	_textPalette.selectBg = st.selectBg[_palette].clone();
-	_textPalette.selectFg = st.selectFg[_palette].clone();
-	_textPalette.selectLinkFg = st.selectLinkFg[_palette].clone();
-	_textPalette.selectMonoFg = st.selectMonoFg[_palette].clone();
-	_textPalette.selectSpoilerFg = st.selectSpoilerFg[_palette].clone();
-	_textPalette.selectOverlay = st.selectOverlay[_palette].clone();
-	_p->setTextPalette(_textPalette);
-}
-
-void Generator::restoreTextPalette() {
-	setTextPalette(st::defaultTextPalette);
-}
-
 } // namespace
 
 QString CachedThemePath(uint64 documentId) {
@@ -1190,7 +1198,11 @@ int DefaultPreviewTitleHeight() {
 	return st::defaultWindowTitle.height;
 }
 
-void DefaultPreviewWindowTitle(Painter &p, const style::palette &palette, QRect body, int outerWidth) {
+void DefaultPreviewWindowTitle(
+		QPainter &p,
+		const style::palette &palette,
+		QRect body,
+		int outerWidth) {
 	auto titleRect = QRect(body.x(), body.y() - st::defaultWindowTitle.height, body.width(), st::defaultWindowTitle.height);
 	p.fillRect(titleRect, QColor(0, 0, 0));
 	p.fillRect(titleRect, st::titleBgActive[palette]);
@@ -1210,7 +1222,7 @@ void DefaultPreviewWindowFramePaint(QImage &preview, const style::palette &palet
 		QImage::Format_ARGB32_Premultiplied);
 	mask.setDevicePixelRatio(style::DevicePixelRatio());
 	{
-		Painter p(&mask);
+		auto p = QPainter(&mask);
 		p.setCompositionMode(QPainter::CompositionMode_Source);
 		shadow.paint(p, 0, 0, shadow.width(), QColor(0, 0, 0));
 	}
@@ -1238,7 +1250,7 @@ void DefaultPreviewWindowFramePaint(QImage &preview, const style::palette &palet
 		QImage::Format_ARGB32_Premultiplied);
 	topLeft.setDevicePixelRatio(style::DevicePixelRatio());
 	{
-		Painter p(&topLeft);
+		auto p = QPainter(&topLeft);
 		p.setCompositionMode(QPainter::CompositionMode_Source);
 		shadow.paint(p, 0, 0, shadow.width());
 	}
@@ -1248,7 +1260,7 @@ void DefaultPreviewWindowFramePaint(QImage &preview, const style::palette &palet
 	auto bottomRight = topLeft.mirrored(true, true);
 	auto bottomLeft = topLeft.mirrored(false, true);
 
-	Painter p(&preview);
+	auto p = QPainter(&preview);
 	DefaultPreviewWindowTitle(p, palette, body, outerWidth);
 
 	auto inner = QRect(

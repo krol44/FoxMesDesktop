@@ -12,7 +12,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 if ($env:FOXMES_COLD_BUILD -eq "1") { $env:CCACHE_DISABLE = "1" }
-$version = "1.13.7"
+$version = "1.14.0"
 if (([int]$CompileShard.IsPresent + [int]$LinkOnly.IsPresent + [int]$PrepareObjects.IsPresent) -gt 1) {
     throw "PrepareObjects, CompileShard and LinkOnly are mutually exclusive."
 }
@@ -62,7 +62,10 @@ function Remove-UnusedLibraryFiles() {
         "\nv-codec-headers\", "\tdesktop_rust\out\src\")
     # tdesktop_rust compiles these checkouts, so a stale tdesktop_rust key
     # needs their full sources; their cargo target directories are not needed.
-    $sourceFragments = @("\win64\tlottie\", "\win64\wallet-engine\")
+    $sourceFragments = @(
+        "\win64\tlottie\", "\win64\wallet-engine\",
+        "\win64\tinyasr\", "\win64\tinylid\",
+        "\win64\tmath\", "\win64\tmarkdown\")
 
     $removed = 0
     Get-ChildItem -LiteralPath $librariesPath -Recurse -File -Force `
@@ -117,7 +120,6 @@ if (-not $PackageOnly) {
     Apply-Patch "lib_ui-animated-icon-webm.patch" "Telegram\lib_ui"
     Apply-Patch "lib_base-screen-capture-settings-mac.patch" "Telegram\lib_base"
     Apply-Patch "lib_webrtc-screen-capture-permission-mac.patch" "Telegram\lib_webrtc"
-    Apply-Patch "lib_webrtc-system-audio.patch" "Telegram\lib_webrtc"
     Apply-Patch "tgcalls-screen-share-quality.patch" "Telegram\ThirdParty\tgcalls"
     Apply-Patch "tgcalls-call-recovery.patch" "Telegram\ThirdParty\tgcalls"
     Apply-Patch "cmake-bzip2-stub.patch" "cmake"
@@ -127,7 +129,7 @@ if (-not $PackageOnly) {
     Push-Location $telegramRoot
     try {
         if (-not $SkipDeps) {
-            & ".\build\prepare\win.bat" "skip-debug" "skip-dump-syms" "silent" "qt6"
+            & ".\build\prepare\win.bat" "skip-debug" "skip-dump-syms" "silent"
             if ($LASTEXITCODE -ne 0) { throw "Windows dependency preparation failed." }
 
             Remove-UnusedLibraryFiles
@@ -170,7 +172,7 @@ if (-not $PackageOnly) {
                 "-D", "FOXMES_DISTRIBUTED_PYTHON=$python")
         }
 
-        & ".\configure.bat" "-G" "Ninja Multi-Config" "qt6" `
+        & ".\configure.bat" "-G" "Ninja Multi-Config" `
             "-D" "CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=" `
             "-D" "CMAKE_CONFIGURATION_TYPES=Release" `
             "-D" "TDESKTOP_API_TEST=ON" `
@@ -246,7 +248,7 @@ if (-not $PackageOnly) {
 if (-not (Test-Path $executable)) { throw "FoxMes.exe was not found." }
 $versionInfo = (Get-Item $executable).VersionInfo
 if ("$($versionInfo.CompanyName)".Trim() -ne "Foxtail") { throw "Unexpected executable publisher." }
-if ($versionInfo.ProductVersion -notlike "1.13.7*") { throw "Unexpected executable version." }
+if ($versionInfo.ProductVersion -notlike "1.14.0*") { throw "Unexpected executable version." }
 
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ArtifactRoot
 New-Item -ItemType Directory -Force -Path $ArtifactRoot | Out-Null
@@ -291,7 +293,7 @@ if ($observedVersion -ne $version) {
     throw "Unexpected installer version: '$($observedVersion)'."
 }
 if ((Get-AuthenticodeSignature $setup).Status -ne "NotSigned") {
-    throw "The version 1.13.7 installer must be unsigned."
+    throw "The version 1.14.0 installer must be unsigned."
 }
 
 $temporaryRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }

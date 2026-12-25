@@ -14,6 +14,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/fields/input_field.h"
 #include "storage/cache/storage_cache_types.h"
 #include "base/openssl_help.h"
+#include "media/media_common.h"
+#include "storage/cache/storage_cache_types.h"
+#include "ui/widgets/fields/input_field.h"
 
 #include <QtCore/QtEndian>
 
@@ -127,16 +130,6 @@ PeerId PeerFromMessage(const MTPmessage &message) {
 		return data.vpeer_id() ? peerFromMTP(*data.vpeer_id()) : PeerId(0);
 	}, [](const auto &data) {
 		return peerFromMTP(data.vpeer_id());
-	});
-}
-
-MTPDmessage::Flags FlagsFromMessage(const MTPmessage &message) {
-	return message.match([](const MTPDmessageEmpty &) {
-		return MTPDmessage::Flags(0);
-	}, [](const MTPDmessage &data) {
-		return data.vflags().v;
-	}, [](const MTPDmessageService &data) {
-		return mtpCastFlags(data.vflags().v);
 	});
 }
 

@@ -10,13 +10,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_ringtones.h"
 #include "apiwrap.h"
 #include "base/unixtime.h"
-#include "boxes/ringtones_box.h"
 #include "boxes/peer_list_box.h"
 #include "core/application.h"
 #include "custom_backend/native_runtime.h"
 #include "data/notify/data_peer_notify_volume.h"
 #include "boxes/peer_list_controllers.h"
+#include "boxes/ringtones_box.h"
+#include "core/application.h"
 #include "data/notify/data_notify_settings.h"
+#include "data/notify/data_peer_notify_volume.h"
 #include "data/data_changes.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
@@ -35,6 +37,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/wrap/vertical_layout.h"
 #include "ui/vertical_list.h"
 #include "window/window_session_controller.h"
+
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
@@ -44,6 +47,15 @@ namespace {
 
 using Notify = Data::DefaultNotify;
 using namespace Builder;
+
+tr::phrase<> TitleForType(Notify type) {
+	switch (type) {
+	case Notify::User: return tr::lng_notification_private_chats;
+	case Notify::Group: return tr::lng_notification_groups;
+	case Notify::Broadcast: return tr::lng_notification_channels;
+	}
+	Unexpected("Type in NotificationsType.");
+}
 
 struct Factory : AbstractSectionFactory {
 	explicit Factory(Notify type) : type(type) {
@@ -57,6 +69,15 @@ struct Factory : AbstractSectionFactory {
 	) const final override {
 		return object_ptr<NotificationsType>(parent, controller, type);
 	}
+	bool samePreviewSection(const Type &other) const override {
+		const auto factory = dynamic_cast<const Factory*>(other.get());
+		return factory && factory->type == type;
+	}
+	PreviewRow buildPreview(
+		not_null<Ui::VerticalLayout*> container,
+		not_null<Window::SessionController*> controller,
+		const QString &controlId,
+		Fn<void(Type)> showOther) const override;
 
 	const Notify type = {};
 };
@@ -406,8 +427,6 @@ void SetupChecks(
 		not_null<Window::SessionController*> controller,
 		Notify type,
 		ChecksWidgets *widgets) {
-	Ui::AddSubsectionTitle(container, Title(type));
-
 	const auto session = &controller->session();
 	const auto settings = &session->data().notifySettings();
 
@@ -640,6 +659,7 @@ void SetupExceptions(
 
 void BuildNotificationsTypeContent(SectionBuilder &builder, Notify type) {
 	builder.addSkip(st::settingsPrivacySkip);
+	builder.addSubsectionTitle(Title(type));
 
 	builder.add([=](const WidgetContext &ctx) {
 		ChecksWidgets widgets;
@@ -739,6 +759,22 @@ const auto kMeta = BuildHelper({
 	BuildNotificationsTypeContent(builder, Notify::User);
 });
 
+PreviewRow Factory::buildPreview(
+		not_null<Ui::VerticalLayout*> container,
+		not_null<Window::SessionController*> controller,
+		const QString &controlId,
+		Fn<void(Type)> showOther) const {
+	return BuildHelper::BuildPreview(
+		container,
+		controller,
+		controlId,
+		TitleForType(type)(tr::now),
+		std::move(showOther),
+		[type = type](SectionBuilder &builder) {
+			BuildNotificationsTypeContent(builder, type);
+		});
+}
+
 } // namespace
 
 NotificationsType::NotificationsType(
@@ -751,12 +787,7 @@ NotificationsType::NotificationsType(
 }
 
 rpl::producer<QString> NotificationsType::title() {
-	switch (_type) {
-	case Notify::User: return tr::lng_notification_private_chats();
-	case Notify::Group: return tr::lng_notification_groups();
-	case Notify::Broadcast: return tr::lng_notification_channels();
-	}
-	Unexpected("Type in NotificationsType.");
+	return TitleForType(_type)();
 }
 
 void NotificationsType::showFinished() {

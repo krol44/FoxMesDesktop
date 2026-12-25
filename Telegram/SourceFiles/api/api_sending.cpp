@@ -8,25 +8,34 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_sending.h"
 
 #include "api/api_text_entities.h"
+#include "apiwrap.h"
 #include "base/random.h"
-#include "base/unixtime.h"
+#include "chat_helpers/message_field.h" // ConvertTextTagsToEntities.
+#include "chat_helpers/stickers_dice_pack.h" // DicePacks::kDiceString.
 #include "data/business/data_shortcut_messages.h"
-#include "data/data_document.h"
-#include "data/data_photo.h"
-#include "data/data_channel.h" // ChannelData::addsSignature.
-#include "data/data_user.h" // UserData::name
-#include "data/data_session.h"
-#include "data/data_file_origin.h"
-#include "data/data_histories.h"
-#include "data/data_changes.h"
 #include "data/components/ephemeral_messages.h"
 #include "data/components/welcome_messages.h"
 #include "data/stickers/data_stickers.h"
+#include "data/stickers/data_stickers_settings.h"
+#include "data/data_changes.h"
+#include "data/data_channel.h" // ChannelData::addsSignature.
+#include "data/data_document.h"
+#include "data/data_file_origin.h"
+#include "data/data_forum.h"
+#include "data/data_histories.h"
+#include "data/data_media_types.h"
+#include "data/data_photo.h"
+#include "data/data_session.h"
+#include "data/data_user.h" // UserData::name
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/history_item_helpers.h" // NewMessageFlags.
-#include "chat_helpers/message_field.h" // ConvertTextTagsToEntities.
-#include "chat_helpers/stickers_dice_pack.h" // DicePacks::kDiceString.
+#include "main/main_app_config.h"
+#include "main/main_session.h"
+#include "mainwidget.h"
+#include "storage/file_upload.h"
+#include "storage/localimageloader.h"
+#include "ui/chat/attach/attach_prepare.h"
 #include "ui/text/text_entity.h" // TextWithEntities.
 #include "ui/item_text_options.h" // Ui::ItemTextOptions.
 #include "ui/chat/attach/attach_prepare.h"
@@ -68,6 +77,42 @@ void InnerFillMessagePostFlags(
 	if (channel->addsSignature()) {
 		flags |= MessageFlag::HasPostAuthor;
 	}
+}
+
+[[nodiscard]] int FillSendMediaOptionFlags(
+		SendOptions &options,
+		not_null<PeerData*> peer,
+		MessageFlags &flags,
+		MTPmessages_SendMedia::Flags &sendFlags) {
+	const auto starsPaid = std::min(
+		peer->starsPerMessageChecked(),
+		options.starsApproved);
+	if (options.scheduled) {
+		flags |= MessageFlag::IsOrWasScheduled;
+		sendFlags |= MTPmessages_SendMedia::Flag::f_schedule_date;
+		if (options.scheduleRepeatPeriod) {
+			sendFlags |= MTPmessages_SendMedia::Flag::f_schedule_repeat_period;
+		}
+	}
+	if (options.shortcutId) {
+		flags |= MessageFlag::ShortcutMessage;
+		sendFlags |= MTPmessages_SendMedia::Flag::f_quick_reply_shortcut;
+	}
+	if (options.effectId) {
+		sendFlags |= MTPmessages_SendMedia::Flag::f_effect;
+	}
+	if (options.suggest) {
+		sendFlags |= MTPmessages_SendMedia::Flag::f_suggested_post;
+	}
+	if (options.invertCaption) {
+		flags |= MessageFlag::InvertMedia;
+		sendFlags |= MTPmessages_SendMedia::Flag::f_invert_media;
+	}
+	if (starsPaid) {
+		options.starsApproved -= starsPaid;
+		sendFlags |= MTPmessages_SendMedia::Flag::f_allow_paid_stars;
+	}
+	return starsPaid;
 }
 
 void SendSimpleMedia(SendAction action, MTPInputMedia inputMedia) {
@@ -122,34 +167,11 @@ void SendSimpleMedia(SendAction action, MTPInputMedia inputMedia) {
 	const auto messagePostAuthor = peer->isBroadcast()
 		? session->user()->name()
 		: QString();
-	const auto starsPaid = std::min(
-		peer->starsPerMessageChecked(),
-		action.options.starsApproved);
-	if (action.options.scheduled) {
-		flags |= MessageFlag::IsOrWasScheduled;
-		sendFlags |= MTPmessages_SendMedia::Flag::f_schedule_date;
-		if (action.options.scheduleRepeatPeriod) {
-			sendFlags |= MTPmessages_SendMedia::Flag::f_schedule_repeat_period;
-		}
-	}
-	if (action.options.shortcutId) {
-		flags |= MessageFlag::ShortcutMessage;
-		sendFlags |= MTPmessages_SendMedia::Flag::f_quick_reply_shortcut;
-	}
-	if (action.options.effectId) {
-		sendFlags |= MTPmessages_SendMedia::Flag::f_effect;
-	}
-	if (action.options.suggest) {
-		sendFlags |= MTPmessages_SendMedia::Flag::f_suggested_post;
-	}
-	if (action.options.invertCaption) {
-		flags |= MessageFlag::InvertMedia;
-		sendFlags |= MTPmessages_SendMedia::Flag::f_invert_media;
-	}
-	if (starsPaid) {
-		action.options.starsApproved -= starsPaid;
-		sendFlags |= MTPmessages_SendMedia::Flag::f_allow_paid_stars;
-	}
+	const auto starsPaid = FillSendMediaOptionFlags(
+		action.options,
+		peer,
+		flags,
+		sendFlags);
 
 	auto &histories = history->owner().histories();
 	histories.sendPreparedMessage(
@@ -178,6 +200,16 @@ void SendSimpleMedia(SendAction action, MTPInputMedia inputMedia) {
 	});
 
 	api->finishForwarding(action);
+}
+
+[[nodiscard]] TextWithEntities PrepareExistingMediaCaption(
+		const TextWithTags &caption) {
+	auto result = TextWithEntities{
+		caption.text,
+		TextUtilities::ConvertTextTagsToEntities(caption.tags)
+	};
+	TextUtilities::Trim(result);
+	return result;
 }
 
 template <typename MediaData>
@@ -212,9 +244,14 @@ void SendExistingMedia(
 		? uint64(0)
 		: base::RandomValue<uint64>();
 	auto &action = message.action;
+	const auto caption = PrepareExistingMediaCaption(message.textWithTags);
+	const auto group = peer->isChat() || peer->isMegagroup();
 
 	auto flags = NewMessageFlags(peer);
 	auto sendFlags = MTPmessages_SendMedia::Flags(0);
+	if (action.options.fromStickerSet && Data::DynamicPackOrder()) {
+		sendFlags |= MTPmessages_SendMedia::Flag::f_update_stickersets_order;
+	}
 	if (welcomeTemplate) {
 		flags &= ~MessageFlag::Outgoing;
 		flags |= MessageFlag::FakeHistoryItem;
@@ -229,7 +266,7 @@ void SendExistingMedia(
 		&& session->ephemeralMessages().wouldSendMedia(
 			peer,
 			action.replyTo,
-			message.textWithTags.text)) {
+			group ? caption.text : message.textWithTags.text)) {
 		flags |= MessageFlag::Ephemeral;
 	}
 	const auto silentPost = ShouldSendSilent(peer, action.options);
@@ -241,11 +278,6 @@ void SendExistingMedia(
 	if (sendAs) {
 		sendFlags |= MTPmessages_SendMedia::Flag::f_send_as;
 	}
-	auto caption = TextWithEntities{
-		message.textWithTags.text,
-		TextUtilities::ConvertTextTagsToEntities(message.textWithTags.tags)
-	};
-	TextUtilities::Trim(caption);
 	auto sentEntities = EntitiesToMTP(
 		session,
 		caption.entities,
@@ -254,34 +286,11 @@ void SendExistingMedia(
 		sendFlags |= MTPmessages_SendMedia::Flag::f_entities;
 	}
 	const auto captionText = caption.text;
-	const auto starsPaid = std::min(
-		peer->starsPerMessageChecked(),
-		action.options.starsApproved);
-	if (action.options.scheduled) {
-		flags |= MessageFlag::IsOrWasScheduled;
-		sendFlags |= MTPmessages_SendMedia::Flag::f_schedule_date;
-		if (action.options.scheduleRepeatPeriod) {
-			sendFlags |= MTPmessages_SendMedia::Flag::f_schedule_repeat_period;
-		}
-	}
-	if (action.options.shortcutId) {
-		flags |= MessageFlag::ShortcutMessage;
-		sendFlags |= MTPmessages_SendMedia::Flag::f_quick_reply_shortcut;
-	}
-	if (action.options.effectId) {
-		sendFlags |= MTPmessages_SendMedia::Flag::f_effect;
-	}
-	if (action.options.suggest) {
-		sendFlags |= MTPmessages_SendMedia::Flag::f_suggested_post;
-	}
-	if (action.options.invertCaption) {
-		flags |= MessageFlag::InvertMedia;
-		sendFlags |= MTPmessages_SendMedia::Flag::f_invert_media;
-	}
-	if (starsPaid) {
-		action.options.starsApproved -= starsPaid;
-		sendFlags |= MTPmessages_SendMedia::Flag::f_allow_paid_stars;
-	}
+	const auto starsPaid = FillSendMediaOptionFlags(
+		action.options,
+		peer,
+		flags,
+		sendFlags);
 
 	const auto item = history->addNewLocalMessage({
 		.id = newId.msg,
@@ -302,13 +311,18 @@ void SendExistingMedia(
 		auto &welcome = session->welcomeMessages();
 		welcome.appendSending(item);
 		welcome.sendMedia(item, inputMedia(), origin, inputMedia);
-		api->finishForwarding(action);
 		return;
 	}
 
 	session->data().registerMessageRandomId(randomId, newId);
 
-	if (session->ephemeralMessages().sendMedia(
+	const auto replyTarget = session->data().message(
+		action.replyTo.messageId);
+	const auto scheduledToGroup = action.options.scheduled
+		&& group
+		&& !(replyTarget && replyTarget->isEphemeral());
+	if (!scheduledToGroup
+		&& session->ephemeralMessages().sendMedia(
 			item,
 			inputMedia(),
 			origin,
@@ -418,17 +432,16 @@ struct MusicSelectionState {
 }
 
 void SendMusicSelectionBatch(
-		SendAction &action,
+		const SendAction &action,
 		std::vector<MusicSelectionItem> items,
 		TextWithEntities caption,
-		Fn<void()> done) {
+		Fn<void(bool, int)> done) {
 	Expects(!items.empty());
 
 	const auto history = action.history;
 	const auto peer = history->peer;
 	const auto session = &history->session();
 	const auto api = &session->api();
-	const auto actionPtr = &action;
 	const auto multi = (items.size() > 1);
 	const auto groupId = multi ? base::RandomValue<uint64>() : uint64(0);
 
@@ -502,7 +515,7 @@ void SendMusicSelectionBatch(
 			api->sendMessageFail(error, peer, item.randomId, item.localId);
 		}
 		if (done) {
-			done();
+			done(false, 0);
 		}
 	};
 
@@ -529,7 +542,7 @@ void SendMusicSelectionBatch(
 					item.item,
 					action.options.mediaSpoiler))) {
 			if (done) {
-				done();
+				done(true, 0);
 			}
 			return;
 		}
@@ -538,6 +551,11 @@ void SendMusicSelectionBatch(
 	const auto performRequest = [=](const auto &repeatRequest, bool refreshed)
 			-> void {
 		const auto sendAs = action.options.sendAs;
+		const auto sent = [=](const MTPUpdates &, const MTP::Response &) {
+			if (done) {
+				done(true, batchStarsPaid);
+			}
+		};
 		const auto retryOrFail = [=](
 				const MTP::Error &error,
 				const MTP::Response &response) {
@@ -635,13 +653,9 @@ void SendMusicSelectionBatch(
 					Data::ShortcutIdToMTP(session, action.options.shortcutId),
 					MTP_long(action.options.effectId),
 					MTP_long(batchStarsPaid),
-					SuggestToMTP(action.options.suggest)
-				), [=](const MTPUpdates &result, const MTP::Response &response) {
-				actionPtr->options.starsApproved -= batchStarsPaid;
-				if (done) {
-					done();
-				}
-			}, retryOrFail);
+					SuggestToMTP(action.options.suggest)),
+				sent,
+				retryOrFail);
 			return;
 		}
 
@@ -687,18 +701,25 @@ void SendMusicSelectionBatch(
 				(sendAs ? sendAs->input() : MTP_inputPeerEmpty()),
 				Data::ShortcutIdToMTP(session, action.options.shortcutId),
 				MTP_long(action.options.effectId),
-				MTP_long(batchStarsPaid)
-			), [=](const MTPUpdates &result, const MTP::Response &response) {
-			actionPtr->options.starsApproved -= batchStarsPaid;
-			if (done) {
-				done();
-			}
-		}, retryOrFail);
+				MTP_long(batchStarsPaid)),
+			sent,
+			retryOrFail);
 	};
 	performRequest(performRequest, false);
 }
 
 } // namespace
+
+bool IsEphemeralCommandMedia(const MessageToSend &message) {
+	const auto &action = message.action;
+	const auto peer = action.history->peer;
+	return !action.options.scheduled
+		&& (peer->isChat() || peer->isMegagroup())
+		&& !message.textWithTags.text.isEmpty()
+		&& peer->session().ephemeralMessages().hasEphemeralCommand(
+			peer,
+			PrepareExistingMediaCaption(message.textWithTags).text);
+}
 
 void SendExistingDocument(
 		MessageToSend &&message,
@@ -731,9 +752,32 @@ void SendExistingDocument(
 	}
 }
 
+void ForwardSavedMusic(
+		SendAction action,
+		not_null<HistoryItem*> item,
+		Fn<void(bool)> done) {
+	Expects(item->isSavedMusicItem());
+
+	const auto music = MusicSelectionItem{
+		.document = item->media()->document(),
+		.origin = item->fullId(),
+	};
+	const auto api = &action.history->session().api();
+	action.clearDraft = false;
+	action.generateLocal = true;
+	api->sendAction(action);
+	SendMusicSelectionBatch(
+		action,
+		{ music },
+		{},
+		[=](bool success, int) { done(success); });
+	api->finishForwarding(action, false);
+}
+
 void SendMusicSelection(
 		MessageToSend &&message,
-		std::vector<MusicSelectionItem> items) {
+		std::vector<MusicSelectionItem> items,
+		Fn<void()> done) {
 	if (items.empty()) {
 		return;
 	}
@@ -759,6 +803,9 @@ void SendMusicSelection(
 		const auto count = int(state->items.size());
 		if (state->offset == count) {
 			api->finishForwarding(state->action);
+			if (done) {
+				done();
+			}
 			return;
 		}
 		const auto optionsRequireSingle = state->action.options.price
@@ -781,7 +828,10 @@ void SendMusicSelection(
 			state->action,
 			std::move(batch),
 			std::move(batchCaption),
-			[=] { self(self); });
+			[=](bool, int paid) {
+				state->action.options.starsApproved -= paid;
+				self(self);
+			});
 	};
 	sendNext(sendNext);
 }
@@ -964,27 +1014,83 @@ void SendLocation(SendAction action, float64 lat, float64 lon) {
 				MTPint()))); // accuracy_radius
 }
 
-void SendVenue(SendAction action, Data::InputVenue venue) {
-	SendSimpleMedia(
-		action,
-		MTP_inputMediaVenue(
-			MTP_inputGeoPoint(
-				MTP_flags(0),
-				MTP_double(venue.lat),
-				MTP_double(venue.lon),
-				MTPint()), // accuracy_radius
-			MTP_string(venue.title),
-			MTP_string(venue.address),
-			MTP_string(venue.provider),
-			MTP_string(venue.id),
-			MTP_string(venue.venueType)));
-}
-
 void FillMessagePostFlags(
 		const SendAction &action,
 		not_null<PeerData*> peer,
 		MessageFlags &flags) {
 	InnerFillMessagePostFlags(action.options, peer, flags);
+}
+
+MTPmessages_SendMedia::Flags PrepareSendMedia(
+		not_null<Main::Session*> session,
+		SendAction &action,
+		int &starsPaid) {
+	StripEphemeralReply(session, action.replyTo);
+	session->api().sendAction(action);
+
+	const auto history = action.history;
+	const auto peer = history->peer;
+	const auto topicRootId = action.replyTo.messageId
+		? action.replyTo.topicRootId
+		: 0;
+	const auto monoforumPeerId = action.replyTo.monoforumPeerId;
+	auto sendFlags = MTPmessages_SendMedia::Flags(0);
+	if (action.replyTo) {
+		sendFlags |= MTPmessages_SendMedia::Flag::f_reply_to;
+	}
+	const auto clearCloudDraft = action.clearDraft;
+	if (clearCloudDraft) {
+		sendFlags |= MTPmessages_SendMedia::Flag::f_clear_draft;
+		history->clearLocalDraft(topicRootId, monoforumPeerId);
+		history->clearCloudDraft(topicRootId, monoforumPeerId);
+		history->startSavingCloudDraft(topicRootId, monoforumPeerId);
+	}
+	const auto silentPost = ShouldSendSilent(peer, action.options);
+	starsPaid = std::min(
+		peer->starsPerMessageChecked(),
+		action.options.starsApproved);
+	if (silentPost) {
+		sendFlags |= MTPmessages_SendMedia::Flag::f_silent;
+	}
+	if (action.options.scheduled) {
+		sendFlags |= MTPmessages_SendMedia::Flag::f_schedule_date;
+		if (action.options.scheduleRepeatPeriod) {
+			sendFlags |= MTPmessages_SendMedia::Flag::f_schedule_repeat_period;
+		}
+	}
+	if (action.options.shortcutId) {
+		sendFlags |= MTPmessages_SendMedia::Flag::f_quick_reply_shortcut;
+	}
+	if (action.options.effectId) {
+		sendFlags |= MTPmessages_SendMedia::Flag::f_effect;
+	}
+	if (action.options.suggest) {
+		sendFlags |= MTPmessages_SendMedia::Flag::f_suggested_post;
+	}
+	if (starsPaid) {
+		action.options.starsApproved -= starsPaid;
+		sendFlags |= MTPmessages_SendMedia::Flag::f_allow_paid_stars;
+	}
+	const auto sendAs = action.options.sendAs;
+	if (sendAs) {
+		sendFlags |= MTPmessages_SendMedia::Flag::f_send_as;
+	}
+	return sendFlags;
+}
+
+TextWithEntities PrepareConfirmedFileCaption(
+		not_null<History*> history,
+		const TextWithTags &caption) {
+	auto result = TextWithEntities{
+		caption.text,
+		TextUtilities::ConvertTextTagsToEntities(caption.tags)
+	};
+	const auto prepareFlags = Ui::ItemTextOptions(
+		history,
+		history->session().user()).flags;
+	TextUtilities::PrepareForSending(result, prepareFlags);
+	TextUtilities::Trim(result);
+	return result;
 }
 
 namespace {
@@ -1001,22 +1107,6 @@ struct ConfirmedLocalFile {
 	HistoryItem *itemToEdit = nullptr;
 	int starsPaid = 0;
 };
-
-[[nodiscard]] TextWithEntities PrepareConfirmedFileCaption(
-		not_null<History*> history,
-		not_null<Main::Session*> session,
-		const std::shared_ptr<FilePrepareResult> &file) {
-	auto caption = TextWithEntities{
-		file->caption.text,
-		TextUtilities::ConvertTextTagsToEntities(file->caption.tags)
-	};
-	const auto prepareFlags = Ui::ItemTextOptions(
-		history,
-		session->user()).flags;
-	TextUtilities::PrepareForSending(caption, prepareFlags);
-	TextUtilities::Trim(caption);
-	return caption;
-}
 
 [[nodiscard]] MessageFlags PrepareConfirmedFileFlags(
 		not_null<Main::Session*> session,
@@ -1041,10 +1131,11 @@ struct ConfirmedLocalFile {
 		&& !groupId
 		&& !file->to.options.scheduled
 		&& !file->to.options.shortcutId
-		&& session->ephemeralMessages().wouldSendMedia(
-			peer,
-			file->to.replyTo,
-			caption)) {
+		&& (file->to.options.groupEphemeralFileReply
+			|| session->ephemeralMessages().wouldSendMedia(
+				peer,
+				file->to.replyTo,
+				caption))) {
 		flags |= MessageFlag::Ephemeral;
 	}
 	FillMessagePostFlags(action, peer, flags);
@@ -1183,7 +1274,7 @@ struct ConfirmedLocalFile {
 	action.generateLocal = true;
 	action.replaceMediaOf = file->to.replaceMediaOf;
 
-	auto caption = PrepareConfirmedFileCaption(history, session, file);
+	auto caption = PrepareConfirmedFileCaption(history, file->caption);
 	const auto flags = PrepareConfirmedFileFlags(
 		session,
 		action,
@@ -1249,6 +1340,20 @@ void AddConfirmedLocalPlaceholder(const ConfirmedLocalFile &local) {
 	}
 }
 
+[[nodiscard]] bool TargetsDiscardedTopic(
+		not_null<Main::Session*> session,
+		const std::shared_ptr<FilePrepareResult> &file) {
+	const auto rootId = file->to.replyTo.topicRootId;
+	if (!IsClientMsgId(rootId)) {
+		return false;
+	}
+	const auto history = session->data().history(file->to.peer);
+	const auto forum = history->asForum();
+	const auto &histories = session->data().histories();
+	return !(forum && forum->creating(rootId))
+		&& IsClientMsgId(histories.convertTopicReplyToId(history, rootId));
+}
+
 [[nodiscard]] bool FlushPreparedMusicBatch(
 		not_null<Main::Session*> session,
 		const std::shared_ptr<FilePrepareResult> &sample) {
@@ -1259,6 +1364,8 @@ void AddConfirmedLocalPlaceholder(const ConfirmedLocalFile &local) {
 	auto files = album->takePreparedMusic();
 	if (files.empty()) {
 		return false;
+	} else if (TargetsDiscardedTopic(session, files.front())) {
+		return true;
 	}
 
 	const auto peer = session->data().history(files.front()->to.peer)->peer;
@@ -1312,7 +1419,8 @@ void SendConfirmedFile(
 			return;
 		}
 	}
-	if (FlushPreparedMusicBatch(session, file)) {
+	if (FlushPreparedMusicBatch(session, file)
+		|| TargetsDiscardedTopic(session, file)) {
 		return;
 	}
 

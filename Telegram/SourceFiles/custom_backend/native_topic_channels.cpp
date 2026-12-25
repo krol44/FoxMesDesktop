@@ -279,6 +279,7 @@ struct Media {
 		return List(block, media);
 	} else if (type == u"blockquote"_q) {
 		return MTP_pageBlockBlockquoteBlocks(
+			MTP_flags(0),
 			MTP_vector<MTPPageBlock>(Blocks(block.value("blocks").toArray(), media)),
 			MTP_textEmpty());
 	} else if (type == u"details"_q) {

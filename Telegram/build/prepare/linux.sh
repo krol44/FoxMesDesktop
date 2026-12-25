@@ -1,8 +1,8 @@
 #!/bin/bash
 
-set -e
+set -eo pipefail
 FullExecPath=$PWD
-pushd `dirname $0` > /dev/null
+pushd "$(dirname -- "$0")" > /dev/null
 FullScriptPath=`pwd`
 popd > /dev/null
 

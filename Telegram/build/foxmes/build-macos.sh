@@ -8,7 +8,7 @@ script_dir="$(cd "$(dirname "$0")" && pwd)"
 source_root="${FOXMES_SOURCE_ROOT:-$(cd "$script_dir/../../.." && pwd)}"
 artifact_root="${FOXMES_ARTIFACT_ROOT:-$source_root/artifacts/macos}"
 libraries_root="${FOXMES_LIBRARIES_ROOT:-$(cd "$source_root/.." && pwd)/Libraries}"
-version="1.13.7"
+version="1.14.0"
 
 phase="${1:-all}"
 case "$phase" in
@@ -34,10 +34,15 @@ prune_libraries() {
 		'(' '(' ! '(' -name '*.a' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' \
 		-o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' \
 		-o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/local/src/*' \
-		-o '(' '(' -path "$libraries_root/tlottie/*" -o -path "$libraries_root/wallet-engine/*" ')' \
+		-o '(' '(' -path "$libraries_root/tlottie/*" -o -path "$libraries_root/wallet-engine/*" \
+		-o -path "$libraries_root/tinyasr/*" -o -path "$libraries_root/tinylid/*" \
+		-o -path "$libraries_root/tmath/*" -o -path "$libraries_root/tmarkdown/*" ')' \
 		! -path '*/target/*' ')' \
 		-o -perm +111 ')' \
-		-type f ')' -o -empty ')' -delete
+		-type f ')' -o '(' -empty ! '(' -type f '(' -path "$libraries_root/tlottie/*" \
+		-o -path "$libraries_root/wallet-engine/*" -o -path "$libraries_root/tinyasr/*" \
+		-o -path "$libraries_root/tinylid/*" -o -path "$libraries_root/tmath/*" \
+		-o -path "$libraries_root/tmarkdown/*" ')' ')' ')' ')' -delete
 	find "$libraries_root"/qt_* -name '*.a' -delete 2>/dev/null || true
 
 	local missing=0
@@ -72,7 +77,6 @@ pkgconfig_stages=(
 	liblcms2:lcms2
 	ffmpeg:libavcodec
 	openal-soft:openal
-	ada:ada
 )
 
 restore_pkgconfig() {

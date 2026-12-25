@@ -23,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/passcode_box.h"
 #include "boxes/peer_list_box.h"
 #include "boxes/peer_list_controllers.h"
+#include "boxes/stacked_box_actions.h"
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/credits_amount.h"
@@ -97,27 +98,43 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/ui_utility.h"
 #include "ui/vertical_list.h"
 #include "wallet/wallet_address.h"
+#include "wallet/wallet_address_label.h"
 #include "wallet/wallet_amount_field.h"
 #include "wallet/wallet_amount_painter.h"
 #include "wallet/wallet_card_angle.h"
+#include "wallet/wallet_card_editor.h"
+#include "wallet/wallet_card_float.h"
+#include "wallet/wallet_card_foreground.h"
 #include "wallet/wallet_card_gradient.h"
+#include "wallet/wallet_card_space.h"
+#include "wallet/wallet_card_stickers.h"
+#include "wallet/wallet_card_transition.h"
 #include "wallet/wallet_chat_show.h"
 #include "wallet/wallet_collectible_media.h"
 #include "wallet/wallet_collectibles.h"
+#include "wallet/wallet_collectibles_viewport.h"
 #include "wallet/wallet_comment.h"
 #include "wallet/wallet_custody.h"
 #include "wallet/wallet_diamond_flight.h"
 #include "wallet/wallet_fiat.h"
+#include "wallet/wallet_gift_move_presentation.h"
+#include "wallet/wallet_info_island.h"
 #include "wallet/wallet_key_protection.h"
+#include "wallet/wallet_move_to_gifts.h"
+#include "wallet/wallet_onchain_gift_presentation.h"
 #include "wallet/wallet_onramp.h"
 #include "wallet/wallet_palette.h"
 #include "wallet/wallet_rates.h"
+#include "wallet/wallet_row_address_chips.h"
+#include "wallet/wallet_send_preparation.h"
 #include "wallet/wallet_sending_effects.h"
 #include "wallet/wallet_session.h"
+#include "wallet/wallet_staking.h"
 #include "wallet/wallet_ton_connect.h"
 #include "wallet/wallet_ton_connect_box.h"
 #include "wallet/wallet_unlock.h"
 #include "wallet/wallet_user_addresses.h"
+#include "wallet/wallet_window_transition.h"
 #include "window/themes/window_theme.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
@@ -167,7 +184,6 @@ constexpr auto kBackupWriteDownDelay = 30 * crl::time(1000);
 constexpr auto kBackupQuizWordCount = 3;
 constexpr auto kCoverBodyPart = 0.90;
 constexpr auto kCoverTitleScale = 0.05;
-constexpr auto kCardFoldMinHeight = 1.;
 constexpr auto kIntroTooltipShownPref = "wallet_intro_tooltip_shown"_cs;
 constexpr auto kWalletIntroGlares = 2;
 constexpr auto kUndatedRowDate = std::numeric_limits<TimeId>::max();
@@ -179,12 +195,9 @@ constexpr auto kSendUserLoadTimeout = 30 * crl::time(1000);
 constexpr auto kRecipientSearchLimit = 64;
 constexpr auto kNameBusyRetryDelay = crl::time(500);
 constexpr auto kSendOwnerLookupDelay = crl::time(500);
-constexpr auto kSendRefusalRetries = 3;
 constexpr auto kCommentPasswordStateTimeout = 30 * crl::time(1000);
-constexpr auto kSigningReadyTimeout = 30 * crl::time(1000);
 constexpr auto kHeldSendKeyTimeout = 60 * crl::time(1000);
 constexpr auto kCustodyResolveTimeout = 20 * crl::time(1000);
-constexpr auto kGramDigits = 9;
 constexpr auto kSendingRowGlareDuration = crl::time(1450);
 constexpr auto kSendingRowGlarePause = crl::time(1040);
 constexpr auto kSendingRowGlareLag = 0.4;
@@ -227,9 +240,6 @@ constexpr auto kRowEmojiDiamondBottom = 62. / 72.;
 
 class BalanceInk;
 class Card;
-struct CardFold;
-class InfoIsland;
-class InfoIslandEntry;
 class SendingHistoryRow;
 struct SendingRow;
 
@@ -318,7 +328,8 @@ class Content final : public Ui::RpWidget {
 public:
 	Content(
 		not_null<Ui::SeparatePanel*> panel,
-		std::shared_ptr<Main::SessionShow> show);
+		std::shared_ptr<Main::SessionShow> show,
+		std::shared_ptr<WindowPalette> palette);
 	~Content();
 
 	void flySendDiamond(
@@ -339,7 +350,7 @@ private:
 
 	void setupContent();
 	void setupPinned();
-	void setupInfoIsland();
+	void setupInfoIsland(not_null<StakingCountdown*> staking);
 	void setupWaltEntry(not_null<InfoIsland*> island);
 	void setupEarningsEntry(not_null<InfoIsland*> island);
 	void setupOldWalletEntry(not_null<InfoIsland*> island);
@@ -364,10 +375,16 @@ private:
 	[[nodiscard]] QRegion cardOutline() const;
 
 	const std::shared_ptr<Main::SessionShow> _show;
+	const std::shared_ptr<WindowPalette> _palette;
 	Ui::SeparatePanel *_panel = nullptr;
 	object_ptr<Ui::ScrollArea> _scroll;
 	SingleQueuedInvokation _loadMoreCheck;
 	std::unique_ptr<BalanceInk> _ink;
+	std::unique_ptr<CardStickers> _cardStickers;
+	std::unique_ptr<CardForeground> _cardForeground;
+	std::unique_ptr<CardFloat> _cardFloat;
+	std::unique_ptr<CardStickerEditor> _cardEditor;
+	std::unique_ptr<WindowLookTransition> _cardLook;
 	Ui::Text::String _title;
 	base::unique_qptr<Ui::RpWidget> _titleBalance;
 	Ui::RpWidget *_container = nullptr;
@@ -397,49 +414,41 @@ private:
 
 };
 
-struct CardFold {
-	QRect rest;
-	QPolygonF quad;
-	QTransform transform;
-	float64 topY = 0.;
-	float64 bottomY = 0.;
-	float64 opacity = 1.;
-	float64 fold = 0.;
-	bool valid = false;
-};
-
-// CardFold is expressed entirely in Content coordinates: `rest` is the
-// card's rest rect there, `quad` the folded quadrilateral it is painted
-// as, and `transform` maps the first onto the second. A Card paints with
-// a widget-local painter, so it reconciles with p.translate(-x(), -y())
-// before applying `transform` and draws into `rest`; paintedQuad() and
-// paintedOutline() return Content coordinates for the same reason.
-[[nodiscard]] CardFold ComputeCardFold(QRect cardRest, float64 fold);
-
 class Card final : public Ui::RpWidget {
 public:
 	Card(
 		QWidget *parent,
 		std::shared_ptr<Main::SessionShow> show,
-		rpl::producer<TextWithEntities> name);
+		rpl::producer<TextWithEntities> name,
+		rpl::producer<QString> address = nullptr);
 
 	void setFold(const CardFold &fold);
 	[[nodiscard]] const CardFold &fold() const;
-	[[nodiscard]] QPolygonF paintedQuad() const;
-	[[nodiscard]] QPolygonF paintedOutline() const;
+	void paintFold(
+		QPainter &p,
+		const CardFold &fold,
+		not_null<QWidget*> paintOwner);
+	void liftForeground();
+	void paintForeground(QPainter &p, const CardFold &fold);
 	void invalidateCache();
+	[[nodiscard]] rpl::producer<> invalidations() const;
 	void followCursor();
+	void setLook(CardLook look, CardLookChange change = {});
+	[[nodiscard]] rpl::producer<bool> lookTransitionValue() const;
+	[[nodiscard]] CardMarkTint markTint(const BalanceInk &ink) const;
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
 
 private:
 	[[nodiscard]] QRect restRect() const;
-	[[nodiscard]] QRectF paintedRect() const;
-	[[nodiscard]] float64 paintAngle();
-	void paintContent(Painter &p, float64 angle);
+	[[nodiscard]] float64 paintAngle(
+		not_null<QWidget*> paintOwner,
+		QRectF rect);
+	void paintContent(QPainter &p, float64 angle);
+	void paintFace(QPainter &p);
 	void validateCache(float64 angle);
-	void refreshAddress();
+	void setAddress(const QString &address);
 
 	const std::shared_ptr<Main::SessionShow> _show;
 	style::TextStyle _nameStyle;
@@ -447,10 +456,13 @@ private:
 	QString _addressLine1;
 	QString _addressLine2;
 	CardFold _fold;
-	CardBackground _background;
+	QPointer<QWidget> _paintOwner;
+	rpl::event_stream<> _invalidations;
+	CardLookTransition _look;
 	QImage _cache;
 	float64 _cacheAngle = 0.;
 	std::unique_ptr<CardAngle> _angle;
+	bool _lifted = false;
 
 };
 
@@ -463,8 +475,19 @@ struct BalancePalette {
 enum class BalanceStyle : uchar {
 	Balance,
 	Minus,
-	Plus,
 	Exact,
+};
+
+enum class BalanceInkPart : uchar {
+	Both,
+	Card,
+	Outside,
+};
+
+enum class BalanceInkLayer : uchar {
+	All,
+	Primary,
+	Secondary,
 };
 
 class BalanceInk final {
@@ -477,21 +500,24 @@ public:
 		BalanceStyle style = BalanceStyle::Balance);
 	void setOuterWidth(int outerWidth);
 	void playMark(Fn<void()> repaint);
+	void setMarkTint(Fn<CardMarkTint()> tint);
 	void refresh();
 
 	void paint(
 		QPainter &p,
 		const CardFold &fold,
 		const QRegion &cardOutline,
-		QRect clip) const;
+		QRect clip,
+		BalanceInkPart part = BalanceInkPart::Both,
+		BalanceInkLayer layer = BalanceInkLayer::All) const;
 
 	[[nodiscard]] QRect boundingRect(const CardFold &fold) const;
 	[[nodiscard]] QRect markRect(QRect cardRest) const;
 	[[nodiscard]] QRect markPaintRect(const CardFold &fold) const;
-
-private:
 	[[nodiscard]] QRectF amountRect(const CardFold &fold) const;
 	[[nodiscard]] QRectF fiatRect(const CardFold &fold) const;
+
+private:
 	[[nodiscard]] QRectF markVisible(float64 fold) const;
 	[[nodiscard]] QRectF markDrawRect(
 		float64 fold,
@@ -508,11 +534,14 @@ private:
 		const BalancePalette &palette,
 		const QImage &mark,
 		bool card,
-		float64 secondaryOpacity) const;
+		float64 secondaryOpacity,
+		BalanceInkLayer layer) const;
 	[[nodiscard]] QTransform groupTransform(const CardFold &fold) const;
 
 	std::unique_ptr<Lottie::Icon> _markLottie;
 	Fn<void()> _markRepaint;
+	Fn<CardMarkTint()> _markTint;
+	mutable CardMarkTinter _markTinter;
 	Wallet::AmountPainter _painter;
 	QPainterPath _fiat;
 	QImage _markCard;
@@ -529,54 +558,6 @@ private:
 
 };
 
-class InfoIslandEntry final : public Ui::SettingsButton {
-public:
-	InfoIslandEntry(
-		QWidget *parent,
-		rpl::producer<QString> text,
-		const style::SettingsButton &st);
-	InfoIslandEntry(
-		QWidget *parent,
-		std::nullptr_t,
-		const style::SettingsButton &st);
-
-	void setRounding(RectParts corners, int radius);
-	void setMinimalHeight(int height);
-
-protected:
-	int resizeGetHeight(int newWidth) override;
-	QImage prepareRippleMask() const override;
-
-private:
-	RectParts _corners;
-	int _radius = 0;
-	int _minimalHeight = 0;
-
-};
-
-class InfoIsland final : public Ui::VerticalLayout {
-public:
-	explicit InfoIsland(QWidget *parent);
-
-	not_null<Ui::SlideWrap<InfoIslandEntry>*> add(
-		object_ptr<InfoIslandEntry> entry);
-	[[nodiscard]] rpl::producer<bool> anyShownValue() const;
-
-protected:
-	int resizeGetHeight(int newWidth) override;
-
-private:
-	void refreshRounding();
-	void paintPill(QPainter &p);
-	[[nodiscard]] QRect pillRect() const;
-
-	std::vector<Ui::SlideWrap<InfoIslandEntry>*> _entries;
-	Ui::MultiSlideTracker _tracker;
-	Ui::BoxShadow _shadow;
-	QMargins _extend;
-
-};
-
 [[nodiscard]] int PillRadius(QRect pill) {
 	return std::min({
 		st::walletCardRadius,
@@ -584,6 +565,8 @@ private:
 		pill.height() / 2,
 	});
 }
+
+} // namespace
 
 InfoIslandEntry::InfoIslandEntry(
 	QWidget *parent,
@@ -751,6 +734,8 @@ void InfoIsland::paintPill(QPainter &p) {
 			st::shadowFg);
 	}
 }
+
+namespace {
 
 KeyContext::KeyContext(
 	std::shared_ptr<Main::SessionShow> show,
@@ -1087,14 +1072,6 @@ QString EncryptedCommentLabel::accessibilityName() {
 		- st::walletCardMargin.right();
 }
 
-[[nodiscard]] QRect CardQrRect(int cardWidth) {
-	return QRect(
-		cardWidth - st::walletCardQrRight - st::walletCardQrSize.width(),
-		st::walletCardQrTop,
-		st::walletCardQrSize.width(),
-		st::walletCardQrSize.height());
-}
-
 [[nodiscard]] QRect TransferCardInfoRect(int cardWidth) {
 	return QRect(
 		cardWidth - st::walletCardContentLeft - st::walletCardQrSize.width(),
@@ -1155,18 +1132,6 @@ QString EncryptedCommentLabel::accessibilityName() {
 	return friendly;
 }
 
-[[nodiscard]] TextWithEntities DetailsAddressValue(
-		const QString &address) {
-	auto groups = QStringList();
-	for (auto offset = 0; offset < address.size(); offset += kAddressGroup) {
-		groups.append(address.mid(offset, kAddressGroup));
-	}
-	return Ui::Text::Wrapped(
-		{ groups.join(QChar(' ')) },
-		EntityType::Code,
-		{});
-}
-
 [[nodiscard]] Fn<void()> CopyAddressCallback(
 		std::shared_ptr<Ui::Show> show,
 		const QString &address) {
@@ -1195,18 +1160,16 @@ Fn<void()> CopyTextCallback(
 object_ptr<Ui::FlatLabel> AddressValueLabel(
 		not_null<QWidget*> parent,
 		std::shared_ptr<Ui::Show> show,
-		const QString &address) {
-	auto result = object_ptr<Ui::FlatLabel>(
+		const QString &address,
+		const style::FlatLabel *styleOverride) {
+	const auto &st = styleOverride
+		? *styleOverride
+		: st::walletDetailsAddressLabel;
+	return MakeAddressLabel(
 		parent,
-		rpl::single(DetailsAddressValue(address)),
-		st::walletDetailsAddressLabel);
-	result->setTryMakeSimilarLines(true);
-	const auto copy = CopyAddressCallback(std::move(show), address);
-	result->setClickHandlerFilter([=](const auto &...) {
-		copy();
-		return false;
-	});
-	return result;
+		address,
+		st,
+		CopyAddressCallback(std::move(show), address));
 }
 
 namespace {
@@ -1244,6 +1207,7 @@ enum class RowAvatar {
 
 struct HistoryRowContent {
 	QString title;
+	QString address;
 	QString subtitle;
 	QString date;
 	int64 amountNano = 0;
@@ -1253,7 +1217,10 @@ struct HistoryRowContent {
 	RowAvatar avatar = RowAvatar::Out;
 	PeerData *peer = nullptr;
 	bool itemAmount = false;
+	TransferOnchainGift onchainGift = TransferOnchainGift::None;
+	bool noAmount = false;
 	QString collectible;
+	std::optional<CollectibleRecord> collectibleRecord;
 
 	friend bool operator==(
 		const HistoryRowContent &,
@@ -1295,7 +1262,7 @@ void SetAmountColor(
 		not_null<Ui::FlatLabel*> minor,
 		const style::color &color) {
 	rpl::single(rpl::empty) | rpl::then(
-		style::PaletteChanged()
+		WindowPaletteChanged(major)
 	) | rpl::on_next([=] {
 		const auto scope = WindowPaletteScope(major);
 		major->setTextColorOverride(color->c);
@@ -1305,17 +1272,6 @@ void SetAmountColor(
 
 [[nodiscard]] QString GramMajorPart(int64 amountNano) {
 	return QString::number(amountNano / Ui::kNanosInOne);
-}
-
-[[nodiscard]] QString GramMinorPart(int64 amountNano) {
-	const auto tiny = TinyAmountFraction(amountNano, kGramDigits);
-	if (!tiny.isEmpty()) {
-		return QString(QLocale().decimalPoint()) + tiny;
-	}
-	const auto cents = std::abs(amountNano % Ui::kNanosInOne)
-		/ (Ui::kNanosInOne / 100);
-	return QString(QLocale().decimalPoint())
-		+ u"%1"_q.arg(cents, 2, 10, QChar('0'));
 }
 
 struct RowAmountText {
@@ -1409,7 +1365,7 @@ void SetRowItemAmount(
 	SetAmountColor(major, minor, RowAmountColor(incoming, false, failed));
 }
 
-void PaintRowAvatar(Painter &p, QRect rect, RowAvatar avatar) {
+void PaintRowAvatar(QPainter &p, QRect rect, RowAvatar avatar) {
 	auto hq = PainterHighQualityEnabler(p);
 	const auto in = (avatar == RowAvatar::In);
 	const auto flat = (avatar == RowAvatar::KeyChange)
@@ -1512,6 +1468,7 @@ struct HistoryRowText {
 	Ui::Text::String date;
 	Ui::Text::String major;
 	Ui::Text::String minor;
+	std::optional<AddressChips> address;
 	bool subtitleShown = false;
 	bool chip = false;
 };
@@ -1556,6 +1513,7 @@ struct HistoryRowText {
 		.major = HistoryRowLabelText(
 			st::walletRowAmountMajorLabel,
 			amount.major),
+		.address = AddressChips::FromAddress(content.address),
 		.subtitleShown = !content.subtitle.isEmpty(),
 		.chip = content.itemAmount,
 	};
@@ -1579,11 +1537,13 @@ struct HistoryRowText {
 			text.major.maxWidth() + text.minor.maxWidth()),
 		0);
 	auto result = ComputeHistoryRowLayout({
-		.title = HistoryRowLabelHeight(
-			st::walletRowTitleLabel,
-			text.title,
-			titleWidth,
-			true),
+		.title = (text.address
+			? LabelLineHeight(st::walletRowTitleLabel)
+			: HistoryRowLabelHeight(
+				st::walletRowTitleLabel,
+				text.title,
+				titleWidth,
+				true)),
 		.subtitle = (text.subtitleShown
 			? std::make_optional(HistoryRowLabelHeight(
 				st::walletRowSubtitleLabel,
@@ -1640,6 +1600,7 @@ struct RowAmountPlacement {
 }
 
 struct HistoryRowChipState {
+	QString key;
 	Gram::NftKind kind = Gram::NftKind::Generic;
 	Ui::Text::String title;
 	Ui::Text::String subtitle;
@@ -1650,27 +1611,27 @@ class HistoryRowButton final : public Ui::SettingsButton {
 public:
 	using Ui::SettingsButton::SettingsButton;
 
-	void setPaintUnderRipple(Fn<void(Painter&)> paint);
+	void addPaintUnderRipple(Fn<void(QPainter&)> paint);
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
 
 private:
-	Fn<void(Painter&)> _paintUnderRipple;
+	std::vector<Fn<void(QPainter&)>> _paintUnderRipple;
 
 };
 
-void HistoryRowButton::setPaintUnderRipple(Fn<void(Painter&)> paint) {
-	_paintUnderRipple = std::move(paint);
+void HistoryRowButton::addPaintUnderRipple(Fn<void(QPainter&)> paint) {
+	_paintUnderRipple.push_back(std::move(paint));
 	update();
 }
 
 void HistoryRowButton::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	const auto over = (isOver() || isDown()) && !isDisabled();
 	paintBg(p, e->rect(), over);
-	if (_paintUnderRipple) {
-		_paintUnderRipple(p);
+	for (const auto &paint : _paintUnderRipple) {
+		paint(p);
 	}
 	paintRipple(p, 0, 0);
 	const auto outerw = width();
@@ -1679,7 +1640,7 @@ void HistoryRowButton::paintEvent(QPaintEvent *e) {
 }
 
 void PaintHistoryRowChipPlate(
-		Painter &p,
+		QPainter &p,
 		int outerWidth,
 		const HistoryRowChipState &state) {
 	const auto side = st::walletRowIconSize;
@@ -1696,11 +1657,13 @@ void PaintHistoryRowChipPlate(
 }
 
 void PaintHistoryRowChipArtwork(
-		Painter &p,
+		QPainter &p,
 		int outerWidth,
 		const HistoryRowChipState &state,
-		const std::shared_ptr<CollectibleMedia> &media,
-		const QString &address) {
+		const std::shared_ptr<CollectibleMedia> &media) {
+	if (state.key.isEmpty()) {
+		return;
+	}
 	const auto side = st::walletRowIconSize;
 	const auto radius = st::walletCollectibleThumbRadius;
 	const auto rtl = style::RightToLeft();
@@ -1718,20 +1681,21 @@ void PaintHistoryRowChipArtwork(
 	} else if (state.kind == Gram::NftKind::TelegramNumber) {
 		st::walletChipNumberIcon.paintInCenter(p, square);
 	} else {
-		media->paintArtwork(p, address, square, outerWidth, radius);
+		media->paintArtwork(p, state.key, square, outerWidth, radius);
 	}
 }
 
 void PaintHistoryRowChipText(
-		Painter &p,
+		QPainter &p,
 		int outerWidth,
 		const HistoryRowChipState &state) {
 	const auto side = st::walletRowIconSize;
+	const auto artwork = state.key.isEmpty() ? 0 : side;
 	const auto plate = std::min(state.natural, outerWidth);
 	const auto rtl = style::RightToLeft();
 	const auto plateLeft = rtl ? (outerWidth - plate) : 0;
 	const auto available = plate
-		- side
+		- artwork
 		- st::walletChipTextSkip
 		- st::walletChipPadding.right();
 	if (available <= 0) {
@@ -1739,7 +1703,7 @@ void PaintHistoryRowChipText(
 	}
 	const auto textLeft = rtl
 		? (plateLeft + st::walletChipPadding.right())
-		: (side + st::walletChipTextSkip);
+		: (artwork + st::walletChipTextSkip);
 	const auto titleHeight = st::walletCollectibleTitleStyle.font->height;
 	const auto subtitleHeight = st::walletRowDateLabel.style.font->height;
 	const auto top = (side
@@ -1766,11 +1730,20 @@ void PaintHistoryRowChipText(
 void TrackHistoryRowChip(
 		not_null<HistoryRowChipState*> state,
 		std::shared_ptr<CollectibleMedia> media,
-		QString address,
+		const HistoryRowContent &content,
 		Fn<void()> repaint,
 		rpl::lifetime &lifetime) {
+	const auto &address = content.collectible;
+	const auto &record = content.collectibleRecord;
+	const auto action = content.onchainGift;
+	const auto amountNano = content.amountNano;
+	const auto served = record && record->gift;
+	const auto key = served ? media->resolveServed(*record) : address;
+	state->key = key;
 	const auto refresh = [=] {
-		const auto view = media->view(address);
+		const auto view = key.isEmpty()
+			? CollectibleView{ .name = tr::lng_wallet_chip_gift(tr::now) }
+			: media->view(key);
 		state->kind = view.kind;
 		using Kind = Gram::NftKind;
 		state->title.setMarkedText(
@@ -1780,23 +1753,27 @@ void TrackHistoryRowChip(
 				: (view.kind == Kind::TelegramNumber)
 				? Ui::Text::Semibold(Ui::FormatPhone(view.key))
 				: CollectibleTitleText(view)));
-		state->subtitle.setText(
-			st::walletRowDateLabel.style,
-			CollectibleKindText(view));
-		state->natural = st::walletRowIconSize
+		SetCollectibleChipSubtitle(
+			state->subtitle,
+			view,
+			action,
+			amountNano);
+		state->natural = (key.isEmpty() ? 0 : st::walletRowIconSize)
 			+ st::walletChipTextSkip
 			+ std::max(state->title.maxWidth(), state->subtitle.maxWidth())
 			+ st::walletChipPadding.right();
 		repaint();
 	};
 	const auto mine = [=](const QString &changed) {
-		return (changed == address);
+		return (changed == key);
 	};
 	media->changed(
 	) | rpl::filter(mine) | rpl::on_next(refresh, lifetime);
 	media->repaint(
 	) | rpl::filter(mine) | rpl::on_next(repaint, lifetime);
-	media->resolveBackground(address);
+	if (!served && !key.isEmpty()) {
+		media->resolveBackground(address);
+	}
 	refresh();
 }
 
@@ -1804,7 +1781,7 @@ void AddHistoryRowChip(
 		not_null<Ui::VerticalLayout*> inner,
 		not_null<HistoryRowButton*> button,
 		std::shared_ptr<CollectibleMedia> media,
-		QString address) {
+		const HistoryRowContent &content) {
 	Ui::AddSkip(inner, st::walletChipTopSkip);
 	const auto chip = inner->add(object_ptr<Ui::FixedHeightWidget>(
 		inner,
@@ -1817,17 +1794,22 @@ void AddHistoryRowChip(
 	};
 	chip->paintRequest(
 	) | rpl::on_next([=] {
-		auto p = Painter(chip);
-		PaintHistoryRowChipArtwork(p, chip->width(), *state, media, address);
+		auto p = QPainter(chip);
+		PaintHistoryRowChipArtwork(p, chip->width(), *state, media);
 		PaintHistoryRowChipText(p, chip->width(), *state);
 	}, chip->lifetime());
-	button->setPaintUnderRipple([=](Painter &p) {
+	button->addPaintUnderRipple([=](QPainter &p) {
 		const auto origin = Ui::MapFrom(button, chip, QPoint());
 		p.translate(origin);
 		PaintHistoryRowChipPlate(p, chip->width(), *state);
 		p.translate(-origin);
 	});
-	TrackHistoryRowChip(state, media, address, repaint, chip->lifetime());
+	TrackHistoryRowChip(
+		state,
+		media,
+		content,
+		repaint,
+		chip->lifetime());
 }
 
 not_null<Ui::RpWidget*> AddHistoryRow(
@@ -1856,7 +1838,7 @@ not_null<Ui::RpWidget*> AddHistoryRow(
 	minor->setAttribute(Qt::WA_TransparentForMouseEvents);
 	if (content.itemAmount) {
 		SetRowItemAmount(major, minor, content.incoming, content.failed);
-	} else {
+	} else if (!content.noAmount) {
 		SetRowAmount(
 			major,
 			minor,
@@ -1865,13 +1847,14 @@ not_null<Ui::RpWidget*> AddHistoryRow(
 			content.pending,
 			content.failed);
 	}
-	const auto title = inner->add(
-		object_ptr<Ui::FlatLabel>(
-			inner,
-			content.title,
-			st::walletRowTitleLabel),
-		{ 0, 0, HistoryRowTitleSkip(major->width() + minor->width()), 0 });
-	title->setBreakEverywhere(true);
+	const auto title = AddHistoryRowTitle(
+		inner,
+		content.title,
+		content.address,
+		LabelLineHeight(st::walletRowTitleLabel),
+		{ 0, 0, HistoryRowTitleSkip(major->width() + minor->width()), 0 },
+		button,
+		[=](auto paint) { button->addPaintUnderRipple(std::move(paint)); });
 	auto subtitle = (Ui::FlatLabel*)nullptr;
 	if (!content.subtitle.isEmpty()) {
 		Ui::AddSkip(inner, st::walletRowSkip);
@@ -1886,9 +1869,11 @@ not_null<Ui::RpWidget*> AddHistoryRow(
 		inner,
 		content.date,
 		st::walletRowDateLabel));
-	const auto hasChip = content.itemAmount && (media != nullptr);
+	const auto hasChip = (content.itemAmount
+		|| (content.onchainGift != TransferOnchainGift::None))
+		&& (media != nullptr);
 	if (hasChip) {
-		AddHistoryRowChip(inner, button, media, content.collectible);
+		AddHistoryRowChip(inner, button, media, content);
 	}
 
 	const auto circle = Ui::CreateChild<Ui::RpWidget>(wrap);
@@ -1903,7 +1888,7 @@ not_null<Ui::RpWidget*> AddHistoryRow(
 		}, circle->lifetime());
 		circle->paintRequest(
 		) | rpl::on_next([=] {
-			auto p = Painter(circle);
+			auto p = QPainter(circle);
 			peer->paintUserpicLeft(
 				p,
 				*userpic,
@@ -1916,7 +1901,7 @@ not_null<Ui::RpWidget*> AddHistoryRow(
 		const auto avatar = content.avatar;
 		circle->paintRequest(
 		) | rpl::on_next([=] {
-			auto p = Painter(circle);
+			auto p = QPainter(circle);
 			PaintRowAvatar(p, circle->rect(), avatar);
 		}, circle->lifetime());
 	}
@@ -2031,26 +2016,26 @@ private:
 	void updateSurfaceGeometry();
 	void paintSurface();
 	void paintAvatar(
-		Painter &p,
+		QPainter &p,
 		const SendingRowLayout &layout,
 		float64 cutout,
 		float64 swap);
 	void paintTexts(
-		Painter &p,
+		QPainter &p,
 		const SendingRowLayout &layout,
 		const SendingRowSettleTarget &target,
 		const SendingRowSettleProgress &progress);
 	void paintSettleAmount(
-		Painter &p,
+		QPainter &p,
 		const SendingRowLayout &layout,
 		const SendingRowSettleTarget &target,
 		const SendingRowSettleProgress &progress,
 		crl::time now);
 	void paintItemAmount(
-		Painter &p,
+		QPainter &p,
 		const SendingRowSettleProgress &progress,
 		crl::time now);
-	void paintChip(Painter &p);
+	void paintChip(QPainter &p);
 	void paintDiamond(QPainter &p, QRectF canvas, crl::time now);
 	void startAnimation();
 	void startSettle(HistoryRowContent content, bool burst, Fn<void()> done);
@@ -2294,7 +2279,8 @@ void SendingHistoryRow::updateSurfaceGeometry() {
 
 void SendingHistoryRow::setContent(HistoryRowContent content) {
 	const auto peerChanged = !_userpic || (_content.peer != content.peer);
-	const auto chipChanged = (_content.collectible != content.collectible);
+	const auto chipChanged = (_content.collectible != content.collectible)
+		|| (_content.collectibleRecord != content.collectibleRecord);
 	_content = std::move(content);
 	_text = PrepareHistoryRowText(_content);
 	if (!_content.itemAmount) {
@@ -2314,7 +2300,7 @@ void SendingHistoryRow::setContent(HistoryRowContent content) {
 			TrackHistoryRowChip(
 				&_chip,
 				_media,
-				_content.collectible,
+				_content,
 				[=] { _surface->update(); },
 				_chipLifetime);
 		}
@@ -2753,7 +2739,7 @@ QTransform SendingHistoryRow::surfaceTransform(crl::time now) const {
 }
 
 void SendingHistoryRow::paintSurface() {
-	auto p = Painter(_surface.get());
+	auto p = QPainter(_surface.get());
 	const auto now = crl::now();
 	if (!_started) {
 		_started = now;
@@ -2864,7 +2850,7 @@ void SendingHistoryRow::paintSurface() {
 }
 
 void SendingHistoryRow::paintAvatar(
-		Painter &p,
+		QPainter &p,
 		const SendingRowLayout &layout,
 		float64 cutout,
 		float64 swap) {
@@ -2910,7 +2896,7 @@ void SendingHistoryRow::paintAvatar(
 }
 
 void SendingHistoryRow::paintTexts(
-		Painter &p,
+		QPainter &p,
 		const SendingRowLayout &layout,
 		const SendingRowSettleTarget &target,
 		const SendingRowSettleProgress &progress) {
@@ -2974,15 +2960,21 @@ void SendingHistoryRow::paintTexts(
 		? int(base::SafeRound(layout.textWidth
 			+ (target.textWidth - layout.textWidth) * progress.amount))
 		: layout.textWidth;
-	line(
-		_text.title,
-		_layout.title,
-		settle ? &settle->text.title : nullptr,
-		settle ? settle->layout.title : HistoryRowLine(),
-		settle && (settle->content.title == _content.title),
-		st::walletRowTitleLabel,
-		true,
-		titleWidth);
+	const auto titleHeight = LabelLineHeight(st::walletRowTitleLabel);
+	PaintSendingRowTitle(
+		p,
+		myrtlrect(left, _layout.title.top, titleWidth, titleHeight),
+		_text.address,
+		settle ? &settle->text.address : nullptr,
+		(settle
+			&& (settle->content.title == _content.title)
+			&& (settle->content.address == _content.address)),
+		progress.label,
+		[&](bool next, float64 opacity) {
+			const auto &text = next ? settle->text.title : _text.title;
+			const auto at = next ? settle->layout.title : _layout.title;
+			draw(text, st::walletRowTitleLabel, at, true, titleWidth, opacity);
+		});
 	line(
 		_text.subtitle,
 		_layout.subtitle,
@@ -3005,7 +2997,7 @@ void SendingHistoryRow::paintTexts(
 }
 
 void SendingHistoryRow::paintSettleAmount(
-		Painter &p,
+		QPainter &p,
 		const SendingRowLayout &layout,
 		const SendingRowSettleTarget &target,
 		const SendingRowSettleProgress &progress,
@@ -3076,7 +3068,7 @@ void SendingHistoryRow::paintSettleAmount(
 }
 
 void SendingHistoryRow::paintItemAmount(
-		Painter &p,
+		QPainter &p,
 		const SendingRowSettleProgress &progress,
 		crl::time now) {
 	const auto &text = _settle ? _settle->text : _text;
@@ -3101,7 +3093,7 @@ void SendingHistoryRow::paintItemAmount(
 	draw(text.minor, place.minor, st::walletRowAmountMinorLabel);
 }
 
-void SendingHistoryRow::paintChip(Painter &p) {
+void SendingHistoryRow::paintChip(QPainter &p) {
 	const auto &padding = st::walletRowPadding;
 	const auto outer = std::max(width() - padding.left() - padding.right(), 0);
 	const auto origin = QPoint(
@@ -3109,7 +3101,7 @@ void SendingHistoryRow::paintChip(Painter &p) {
 		rowLayout().chipTop);
 	p.translate(origin);
 	PaintHistoryRowChipPlate(p, outer, _chip);
-	PaintHistoryRowChipArtwork(p, outer, _chip, _media, _content.collectible);
+	PaintHistoryRowChipArtwork(p, outer, _chip, _media);
 	PaintHistoryRowChipText(p, outer, _chip);
 	p.translate(-origin);
 }
@@ -3186,43 +3178,59 @@ not_null<SendingHistoryRow*> AddSendingHistoryRow(
 	const auto date = item.date
 		? langDateTime(base::unixtime::parse(*item.date))
 		: QString();
-	if (ShowsCollectible(item)) {
+	if (ShowsCollectible(item)
+		|| ShowsOnchainGift(item)
+		|| ShowsStaking(item)) {
+		const auto look = ShowsStaking(item)
+			? ComputeStakingRowLook(item)
+			: ComputeCollectibleRowLook(item);
+		const auto service = !look.service.isEmpty();
 		const auto peer = item.counterpartyPeer
 			? session->data().peerLoaded(PeerId(item.counterpartyPeer))
 			: nullptr;
-		const auto hasCounterparty = !item.counterparty.isEmpty();
+		const auto hasCounterparty = !service && !item.counterparty.isEmpty();
 		const auto domain = hasCounterparty
 			? item.counterpartyName.trimmed()
 			: QString();
-		const auto kindText = item.incoming
-			? tr::lng_wallet_row_collectible_in(tr::now)
-			: tr::lng_wallet_row_collectible_out(tr::now);
-		const auto titleIsKind = !peer && !hasCounterparty;
+		const auto titleIsKind = !service && !peer && !hasCounterparty;
 		const auto statusText = RowStatusSubtitle(item.status);
+		const auto titleAddress = (!peer && domain.isEmpty() && hasCounterparty)
+			? CounterpartyAddress(item)
+			: QString();
 		return {
-			.title = (peer
+			.title = (service
+				? look.service
+				: peer
 				? peer->name()
 				: !domain.isEmpty()
 				? domain
 				: hasCounterparty
-				? ShortAddressForm(CounterpartyAddress(item))
-				: kindText),
+				? ShortAddressForm(titleAddress)
+				: look.kind),
+			.address = titleAddress,
 			.subtitle = (!statusText.isEmpty()
 				? statusText
 				: titleIsKind
 				? QString()
-				: kindText),
+				: look.kind),
 			.date = date,
-			.incoming = item.incoming,
+			.amountNano = look.amountNano,
+			.incoming = look.incoming,
 			.failed = (item.status == TransferItem::Status::Failure),
 			.avatar = (peer
 				? RowAvatar::Peer
-				: item.incoming
+				: look.neutral
+				? RowAvatar::Gear
+				: look.incoming
 				? RowAvatar::In
 				: RowAvatar::Out),
 			.peer = peer,
-			.itemAmount = true,
+			.itemAmount = look.itemAmount,
+			.onchainGift = item.onchainGift,
+			.noAmount = (item.onchainGift == TransferOnchainGift::Reprice)
+				|| ShowsStakingRequest(item),
 			.collectible = item.collectible,
+			.collectibleRecord = item.collectibleRecord,
 		};
 	}
 	const auto pending
@@ -3310,14 +3318,16 @@ not_null<SendingHistoryRow*> AddSendingHistoryRow(
 		: item.incoming
 		? tr::lng_wallet_row_deposit(tr::now)
 		: tr::lng_wallet_row_withdrawal(tr::now);
+	const auto titleAddress = (hasCounterparty && domain.isEmpty())
+		? (transfer ? address : CounterpartyAddress(item))
+		: QString();
 	return {
 		.title = (hasCounterparty
 			? (!domain.isEmpty()
 				? domain
-				: ShortAddressForm(transfer
-					? address
-					: CounterpartyAddress(item)))
+				: ShortAddressForm(titleAddress))
 			: kindText),
+		.address = titleAddress,
 		.subtitle = (!statusText.isEmpty()
 			? statusText
 			: hasCounterparty
@@ -3332,13 +3342,15 @@ not_null<SendingHistoryRow*> AddSendingHistoryRow(
 	};
 }
 
+} // namespace
+
 // WHY: it plays once when the box finishes showing and a click replays it
 // once it has stopped, with no pointer cursor or anything else saying so,
 // because finding that out is the whole of it.
 void AddWalletLottie(
 		not_null<Ui::GenericBox*> box,
-		const style::margins &margin = style::margins(),
-		Ui::VerticalLayout *container = nullptr) {
+		const style::margins &margin,
+		Ui::VerticalLayout *container) {
 	const auto into = container ? container : box->verticalLayout().get();
 	const auto size = st::walletDetailsLottieSize;
 	auto icon = Settings::CreateLottieIcon(
@@ -3377,7 +3389,8 @@ void AddDetailsAmountHeader(
 		const TransferItem &item,
 		int topSkip,
 		int bottomSkip,
-		rpl::producer<FiatRate> rate = nullptr) {
+		rpl::producer<FiatRate> rate,
+		const QString &unit) {
 	const auto container = layout->add(
 		object_ptr<Ui::RpWidget>(layout),
 		style::margins(0, topSkip, 0, bottomSkip),
@@ -3395,22 +3408,27 @@ void AddDetailsAmountHeader(
 			? u"+"_q
 			: QString(kMinus)) + formatted.wholeString,
 		st::walletDetailsAmountMajorLabel);
+	major->show();
 	const auto minor = Ui::CreateChild<Ui::FlatLabel>(
 		container,
 		formatted.nanoString.isEmpty()
 			? QString()
 			: (formatted.separator + formatted.nanoString),
 		st::walletDetailsAmountMinorLabel);
+	minor->show();
 	// The unit is spelled out instead of drawn as the currency mark: the
 	// mark is the animation above the amount now, and saying it twice in
 	// one header only makes the line harder to read.
 	const auto ticker = Ui::CreateChild<Ui::FlatLabel>(
 		container,
-		tr::lng_action_gram_transfer_ticker(
-			tr::now,
-			lt_count,
-			std::abs(item.amountNano / float64(Ui::kNanosInOne))).toUpper(),
+		unit.isEmpty()
+			? tr::lng_action_gram_transfer_ticker(
+				tr::now,
+				lt_count,
+				std::abs(item.amountNano / float64(Ui::kNanosInOne))).toUpper()
+			: unit,
 		st::walletDetailsTickerLabel);
+	ticker->show();
 	const auto subdued = (item.status == TransferItem::Status::Pending)
 		|| (item.status == TransferItem::Status::Failure);
 	const auto &color = subdued
@@ -3419,7 +3437,7 @@ void AddDetailsAmountHeader(
 		? st::boxTextFgGood
 		: st::windowFg;
 	rpl::single(rpl::empty) | rpl::then(
-		style::PaletteChanged()
+		WindowPaletteChanged(container)
 	) | rpl::on_next([=] {
 		const auto scope = WindowPaletteScope(container);
 		major->setTextColorOverride(color->c);
@@ -3472,6 +3490,7 @@ void AddDetailsAmountHeader(
 		}
 	};
 	if (fiat) {
+		fiat->show();
 		std::move(rate) | rpl::on_next([=](const FiatRate &value) {
 			fiat->setText(FormatFiat(amountNano, value));
 			relayout();
@@ -3483,6 +3502,8 @@ void AddDetailsAmountHeader(
 		ticker->sizeValue()
 	) | rpl::on_next(relayout, container->lifetime());
 }
+
+namespace {
 
 void AddDetailsCollectibleHeader(
 		not_null<Ui::VerticalLayout*> layout,
@@ -3496,6 +3517,13 @@ void AddDetailsCollectibleHeader(
 		style::margins(0, st::walletDetailsAmountTopSkip, 0, bottomSkip),
 		style::al_top);
 	const auto address = item.collectible;
+	const auto &record = item.collectibleRecord;
+	const auto served = record && record->gift;
+	const auto key = served ? media->resolveServed(*record) : address;
+	// A served record may omit the collection its list record knows.
+	const auto collectionKey = [=] {
+		return media->collection(key).isEmpty() ? address : key;
+	};
 	const auto available = st::boxWideWidth
 		- st::giveawayGiftCodeTableMargin.left()
 		- st::giveawayGiftCodeTableMargin.right();
@@ -3506,12 +3534,13 @@ void AddDetailsCollectibleHeader(
 		st::walletDetailsCollectibleSize,
 		st::walletDetailsCollectibleSize);
 	artwork->setAttribute(Qt::WA_TransparentForMouseEvents);
+	artwork->show();
 	artwork->paintRequest(
 	) | rpl::on_next([=] {
-		auto p = Painter(artwork);
+		auto p = QPainter(artwork);
 		media->paint(
 			p,
-			address,
+			key,
 			artwork->rect(),
 			artwork->width(),
 			st::walletDetailsCollectibleRadius);
@@ -3520,6 +3549,7 @@ void AddDetailsCollectibleHeader(
 		container,
 		st::walletCollectibleTitleLabel);
 	name->setAttribute(Qt::WA_TransparentForMouseEvents);
+	name->show();
 	const auto collection = Ui::CreateChild<Ui::AbstractButton>(container);
 	const auto collectionLabel = Ui::CreateChild<Ui::FlatLabel>(
 		collection,
@@ -3527,7 +3557,7 @@ void AddDetailsCollectibleHeader(
 	collectionLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
 	collection->hide();
 	collection->setClickedCallback([=] {
-		const auto contract = media->collection(address);
+		const auto contract = media->collection(collectionKey());
 		if (!contract.isEmpty()) {
 			UrlClickHandler::Open(Core::TonExplorerUrl(
 				session,
@@ -3551,7 +3581,7 @@ void AddDetailsCollectibleHeader(
 	}, collection->lifetime());
 	const auto relayout = [=] {
 		const auto hasCollection = withCollection
-			&& !media->collection(address).isEmpty();
+			&& !media->collection(collectionKey()).isEmpty();
 		collection->setVisible(hasCollection);
 		const auto nameTop = st::walletDetailsCollectibleSize
 			+ st::walletDetailsCollectibleNameSkip;
@@ -3573,23 +3603,27 @@ void AddDetailsCollectibleHeader(
 		}
 	};
 	const auto apply = [=] {
-		const auto view = media->view(address);
+		const auto view = media->view(key);
 		name->setMarkedText(CollectibleTitleText(view));
 		name->resizeToNaturalWidth(available);
-		const auto contract = media->collection(address);
+		const auto from = collectionKey();
+		const auto contract = media->collection(from);
 		if (!contract.isEmpty()) {
-			collectionLabel->setText(view.collectionName.isEmpty()
+			const auto collectionName = media->view(from).collectionName;
+			collectionLabel->setText(collectionName.isEmpty()
 				? ShortAddress(contract)
-				: view.collectionName);
+				: collectionName);
 			collectionLabel->resizeToNaturalWidth(available - arrowWidth);
 		}
 		relayout();
 	};
 	const auto mine = [=](const QString &changed) {
-		return (changed == address);
+		return (changed == key);
 	};
 	media->changed(
-	) | rpl::filter(mine) | rpl::on_next(apply, container->lifetime());
+	) | rpl::filter([=](const QString &changed) {
+		return mine(changed) || (changed == address);
+	}) | rpl::on_next(apply, container->lifetime());
 	media->repaint(
 	) | rpl::filter(mine) | rpl::on_next([=] {
 		artwork->update();
@@ -3712,7 +3746,7 @@ int ActionRow::resizeGetHeight(int newWidth) {
 }
 
 void ActionRow::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	const auto size = st::walletRowIconSize;
 	PaintRowAvatar(
 		p,
@@ -3762,7 +3796,10 @@ namespace {
 		const TransferItem &a,
 		const TransferItem &b) {
 	return (ShowsCollectible(a) == ShowsCollectible(b))
+		&& (a.onchainGift == b.onchainGift)
+		&& (ShowsStakingRequest(a) == ShowsStakingRequest(b))
 		&& (a.collectible == b.collectible)
+		&& (a.collectibleRecord == b.collectibleRecord)
 		&& (a.amountNano == b.amountNano)
 		&& (a.incoming == b.incoming)
 		&& (a.status == b.status)
@@ -3829,27 +3866,6 @@ void ShowNetworkFeesAbout(
 	}));
 }
 
-[[nodiscard]] TextWithEntities GramMark(
-		Ui::Text::CustomEmojiHelper &helper,
-		const style::font &font) {
-	auto descriptor = Ui::Text::PaletteDependentEmoji{
-		.factory = [=] {
-			return Ui::Earn::IconCurrencyTwoTone(
-				font,
-				st::windowActiveTextFg->c);
-		},
-	};
-	const auto image = descriptor.factory();
-	const auto alignedTop = Ui::Earn::AlignedMarkTop(font, image);
-	const auto emojiY = (font->height - st::emojiSize) / 2;
-	const auto lineShift = Ui::Fixed(font->ascent) - font->fascent;
-	const auto naturalTop = (lineShift + emojiY).toInt()
-		+ Ui::Emoji::GetCustomSkipNormal();
-	const auto marginTop = int(base::SafeRound(alignedTop - naturalTop));
-	descriptor.margin = QMargins(0, marginTop, 0, 0);
-	return helper.paletteDependent(std::move(descriptor));
-}
-
 // A transaction a message named is served after the box is already open, so
 // the fee row exists from the first frame and says what it is waiting for.
 enum class DetailsFee {
@@ -3907,13 +3923,7 @@ void AddFeeTableRow(
 		});
 	} else {
 		value = FiatRateValue(session) | rpl::map([=](const FiatRate &rate) {
-			auto result = diamond;
-			result.append(QChar(' '));
-			result.append(Ui::FormatTonAmount(feeNano).full);
-			result.append(QChar(' '));
-			result.append(Ui::Text::Colorized(
-				FormatFiat(feeNano, rate, kFeeFiatDecimals, true)));
-			return result;
+			return GramValueText(diamond, feeNano, rate, kFeeFiatDecimals);
 		});
 	}
 	const auto label = Ui::CreateChild<Ui::FlatLabel>(
@@ -3997,6 +4007,41 @@ void AddPeerCounterpartyRows(
 
 } // namespace
 
+TextWithEntities GramMark(
+		Ui::Text::CustomEmojiHelper &helper,
+		const style::font &font) {
+	auto descriptor = Ui::Text::PaletteDependentEmoji{
+		.factory = [=] {
+			return Ui::Earn::IconCurrencyTwoTone(
+				font,
+				st::windowActiveTextFg->c);
+		},
+	};
+	const auto image = descriptor.factory();
+	const auto alignedTop = Ui::Earn::AlignedMarkTop(font, image);
+	const auto emojiY = (font->height - st::emojiSize) / 2;
+	const auto lineShift = Ui::Fixed(font->ascent) - font->fascent;
+	const auto naturalTop = (lineShift + emojiY).toInt()
+		+ Ui::Emoji::GetCustomSkipNormal();
+	const auto marginTop = int(base::SafeRound(alignedTop - naturalTop));
+	descriptor.margin = QMargins(0, marginTop, 0, 0);
+	return helper.paletteDependent(std::move(descriptor));
+}
+
+TextWithEntities GramValueText(
+		const TextWithEntities &mark,
+		int64 amountNano,
+		const FiatRate &rate,
+		int fiatDecimals) {
+	auto result = mark;
+	result.append(QChar(' '));
+	result.append(Ui::FormatTonAmount(amountNano).full);
+	result.append(QChar(' '));
+	result.append(Ui::Text::Colorized(
+		FormatFiat(amountNano, rate, fiatDecimals, true)));
+	return result;
+}
+
 not_null<Ui::TableLayout*> AddDetailsTableFrame(
 		not_null<Ui::VerticalLayout*> container) {
 	const auto wrap = container->add(
@@ -4047,6 +4092,12 @@ void AddDetailsTable(
 			table,
 			tr::lng_wallet_details_operation(),
 			tr::lng_wallet_row_key_change(tr::marked));
+	} else if (ShowsGiftMove(item)) {
+		AddGiftMoveDetailsRows(table, item);
+	} else if (ShowsOnchainGift(item)) {
+		AddOnchainGiftDetailsRows(table, box->uiShow(), session, item);
+	} else if (ShowsStaking(item)) {
+		AddStakingDetailsRows(table, item);
 	} else if (peer) {
 		AddPeerCounterpartyRows(box, table, show, peer, item);
 	} else if (!item.counterparty.isEmpty()) {
@@ -4081,14 +4132,16 @@ void AddDetailsTable(
 	}
 	const auto pending
 		= (item.status == TransferItem::Status::Pending);
-	// An incoming transfer was paid for by whoever sent it, and what the
-	// wallet spends to receive one is a few nanograms, so the row is left
-	// out entirely and nothing is waited for on its behalf.
-	if (!item.incoming) {
+	const auto onchain = ShowsOnchainGift(item);
+	// An incoming transfer was paid for by whoever sent it and costs a few
+	// nanograms to receive, so no fee row is shown or waited for; an on-chain
+	// gift action is the wallet's own, so its fee is shown, even a zero one.
+	if (!item.incoming || onchain) {
 		if (fee != DetailsFee::Known) {
 			AddPendingFeeTableRow(table, fee);
 		} else if (!pending
-			&& (item.gasless || (item.feeNano && *item.feeNano > 0))) {
+			&& (item.gasless
+				|| (item.feeNano && (*item.feeNano > 0 || onchain)))) {
 			AddFeeTableRow(table, box->uiShow(), session, item);
 		}
 	}
@@ -4131,6 +4184,8 @@ void AddBoxCloseButton(
 	});
 }
 
+} // namespace
+
 void AddBusyFooterSpinner(
 		not_null<Ui::RoundButton*> button,
 		rpl::producer<bool> shown) {
@@ -4146,6 +4201,8 @@ void AddBusyFooterSpinner(
 	Info::Statistics::AddChildToWidgetCenter(button, loading);
 	loading->showOn(std::move(shown));
 }
+
+namespace {
 
 // The row counterpart of the footer spinner: the same animation in the
 // row's subtext colour at its right edge, so a settings row keeps its label
@@ -4391,6 +4448,8 @@ void OpenWalletUrl(
 	}
 }
 
+} // namespace
+
 not_null<Ui::IconButton*> AddRowChevron(not_null<Ui::RpWidget*> button) {
 	const auto arrow = Ui::CreateChild<Ui::IconButton>(
 		button,
@@ -4409,6 +4468,8 @@ not_null<Ui::IconButton*> AddRowChevron(not_null<Ui::RpWidget*> button) {
 	}, arrow->lifetime());
 	return arrow;
 }
+
+namespace {
 
 void WalletReceiveBox(
 		not_null<Ui::GenericBox*> box,
@@ -4439,7 +4500,7 @@ void WalletReceiveBox(
 	rpl::single(
 		rpl::empty
 	) | rpl::then(
-		style::PaletteChanged()
+		WindowPaletteChanged(box)
 	) | rpl::on_next([=] {
 		const auto scope = WindowPaletteScope(box);
 		bar.title->setTextColorOverride(st::activeButtonFg->c);
@@ -4522,8 +4583,7 @@ void WalletReceiveBox(
 			hintTop + hintFont->ascent,
 			hint);
 	}, plate->lifetime());
-	style::PaletteChanged(
-	) | rpl::on_next([=] {
+	WindowPaletteChanged(plate) | rpl::on_next([=] {
 		const auto scope = WindowPaletteScope(plate);
 		state->image = ReceiveQrImage(
 			address,
@@ -4632,17 +4692,6 @@ void WalletReceiveBox(
 	}, buy->lifetime());
 }
 
-void ShowWalletReceiveBox(
-		not_null<Main::Session*> session,
-		std::shared_ptr<Ui::Show> show) {
-	auto &wallet = session->wallet();
-	const auto address = wallet.addressFriendly(false);
-	if (address.size() != kAddressLength) {
-		return;
-	}
-	show->showBox(Box(WalletReceiveBox, session, address));
-}
-
 [[nodiscard]] Ui::LayerStackWidget *BoxLayerStack(
 		not_null<Ui::GenericBox*> box) {
 	auto stack = (Ui::LayerStackWidget*)nullptr;
@@ -4652,6 +4701,8 @@ void ShowWalletReceiveBox(
 	}
 	return stack;
 }
+
+} // namespace
 
 void CloseByOutsideClick(not_null<Ui::GenericBox*> box) {
 	const auto layer = box->parentWidget();
@@ -4676,7 +4727,8 @@ void AddWalletFeaturesBody(
 		rpl::producer<QString> title,
 		rpl::producer<QString> subtitle,
 		const std::vector<Ui::FeatureListEntry> &features,
-		rpl::producer<QString> button) {
+		rpl::producer<QString> button,
+		Fn<void()> pressed) {
 	box->addRow(
 		object_ptr<Ui::FlatLabel>(
 			box,
@@ -4684,14 +4736,18 @@ void AddWalletFeaturesBody(
 			st::walletPhraseTitleLabel),
 		st::boxRowPadding,
 		style::al_top);
-	box->addRow(
-		object_ptr<Ui::FlatLabel>(
-			box,
-			std::move(subtitle),
-			st::walletHowSubtitleLabel),
-		st::walletHowSubtitleMargin,
-		style::al_top
-	)->setTryMakeSimilarLines(true);
+	if (subtitle) {
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				box,
+				std::move(subtitle),
+				st::walletHowSubtitleLabel),
+			st::walletHowSubtitleMargin,
+			style::al_top
+		)->setTryMakeSimilarLines(true);
+	} else {
+		box->addSkip(st::walletHowSubtitleMargin.bottom());
+	}
 
 	for (const auto &feature : features) {
 		box->addRow(Ui::MakeFeatureListEntry(box, feature));
@@ -4699,12 +4755,17 @@ void AddWalletFeaturesBody(
 
 	AddBoxCloseButton(box);
 
-	box->addButton(std::move(button), [=] { box->closeBox(); });
+	if (!pressed) {
+		pressed = [=] { box->closeBox(); };
+	}
+	box->addButton(std::move(button), std::move(pressed));
 
 	box->showFinishes() | rpl::take(1) | rpl::on_next([=] {
 		CloseByOutsideClick(box);
 	}, box->lifetime());
 }
+
+namespace {
 
 void WalletHowItWorksBox(
 		not_null<Ui::GenericBox*> box,
@@ -4930,7 +4991,7 @@ void SetupIntroTooltip(
 		colors());
 	state->tooltip->setAttribute(Qt::WA_TransparentForMouseEvents);
 	state->tooltip->finishAnimating();
-	style::PaletteChanged() | rpl::on_next([=] {
+	WindowPaletteChanged(parent) | rpl::on_next([=] {
 		if (!state->finished) {
 			state->tooltip->setColors(colors());
 		}
@@ -5039,7 +5100,9 @@ void WalletTransactionBox(
 		const auto headerBottomSkip = HasDetailsComment(state->item)
 			? (st::walletDetailsAmountBottomSkip / 2)
 			: st::walletDetailsAmountBottomSkip;
-		if (ShowsCollectible(state->item)) {
+		const auto onchain = ShowsOnchainGift(state->item);
+		const auto collectible = ShowsCollectible(state->item);
+		if (collectible) {
 			if (!state->media) {
 				state->media = std::make_shared<CollectibleMedia>(session);
 			}
@@ -5049,8 +5112,17 @@ void WalletTransactionBox(
 				session,
 				state->media,
 				state->item,
-				headerBottomSkip);
-		} else {
+				onchain ? 0 : headerBottomSkip);
+		}
+		if (onchain) {
+			const auto skip = (state->item.amountNano != 0)
+				? st::walletDetailsOnchainAmountSkip
+				: headerBottomSkip;
+			AddOnchainGiftPill(header, state->item, skip);
+		}
+		if (ShowsStakingRequest(state->item)) {
+			Ui::AddSkip(header, headerBottomSkip);
+		} else if (onchain ? (state->item.amountNano != 0) : !collectible) {
 			AddDetailsAmountHeader(
 				header,
 				state->item,
@@ -5159,7 +5231,7 @@ void WalletTransactionBox(
 			[=] { show->showBox(Box(WalletHowItWorksBox, session)); },
 			&st::menuIconFaq);
 		raw->setForcedOrigin(Ui::PanelAnimation::Origin::TopRight);
-		const auto scope = WindowPaletteScope(box);
+		const auto scope = WindowPaletteScope(raw);
 		raw->popup(toggle->mapToGlobal(QPoint(
 			toggle->width(),
 			toggle->height())));
@@ -5442,7 +5514,7 @@ int SendCommentBubble::resizeGetHeight(int newWidth) {
 }
 
 void SendCommentBubble::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	{
 		auto hq = PainterHighQualityEnabler(p);
 		if (_clickable && _button->isOver()) {
@@ -5549,7 +5621,7 @@ int SendRecipientCard::resizeGetHeight(int newWidth) {
 }
 
 void SendRecipientCard::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	auto hq = PainterHighQualityEnabler(p);
 	p.setPen(Qt::NoPen);
 	p.setBrush(st::windowBgOver);
@@ -6008,7 +6080,12 @@ QString SendErrorText(SendError error, int64 minTransferNano) {
 	case SendError::Rejected:
 	case SendError::DataInvalid:
 	case SendError::CollectibleRejected:
+	case SendError::UnsupportedSendMode:
 		return tr::lng_wallet_send_error_failed(tr::now);
+	case SendError::NoWallet:
+		return tr::lng_wallet_unavailable(tr::now);
+	case SendError::WalletNotReady:
+		return tr::lng_wallet_state_error(tr::now);
 	case SendError::CollectibleUnavailable:
 		return tr::lng_wallet_collectible_not_owned(tr::now);
 	case SendError::KeyChanged:
@@ -6023,6 +6100,21 @@ QString SendErrorText(SendError error, int64 minTransferNano) {
 
 void ShowWalletKeyChanged(std::shared_ptr<Main::SessionShow> show) {
 	ShowKeyChangedBox(show, tr::lng_wallet_send_key_changed_text());
+}
+
+void ShowWalletHowItWorks(std::shared_ptr<Main::SessionShow> show) {
+	show->showBox(Box(WalletHowItWorksBox, &show->session()));
+}
+
+void ShowWalletReceiveBox(
+		not_null<Main::Session*> session,
+		std::shared_ptr<Ui::Show> show) {
+	auto &wallet = session->wallet();
+	const auto address = wallet.addressFriendly(false);
+	if (address.size() != kAddressLength) {
+		return;
+	}
+	show->showBox(Box(WalletReceiveBox, session, address));
 }
 
 QString ErrorWithType(const QString &message, const QString &error) {
@@ -6071,6 +6163,8 @@ void ApplyButtonDisabledLook(not_null<Ui::RoundButton*> button) {
 	button->setTextFgOverride(color);
 }
 
+} // namespace
+
 void SetButtonDisabledLook(
 		not_null<Ui::RoundButton*> button,
 		bool disabled) {
@@ -6082,11 +6176,13 @@ void SetButtonDisabledLook(
 	ApplyButtonDisabledLook(button);
 	if (!button->property("walletDisabledLook").toBool()) {
 		button->setProperty("walletDisabledLook", true);
-		style::PaletteChanged() | rpl::on_next([=] {
+		WindowPaletteChanged(button) | rpl::on_next([=] {
 			ApplyButtonDisabledLook(button);
 		}, button->lifetime());
 	}
 }
+
+namespace {
 
 // The send box offers to fund an empty wallet, so the balance never hides one.
 [[nodiscard]] bool CanSendToUser(
@@ -6337,6 +6433,7 @@ rpl::producer<bool> RecentMoneyRecipientsController::shownValue() const {
 [[nodiscard]] object_ptr<Ui::RpWidget> MakeRecentMoneyRecipientsList(
 		not_null<Ui::GenericBox*> box,
 		std::shared_ptr<Main::SessionShow> show,
+		bool hasMoveToMyGiftsRow,
 		rpl::producer<bool> hidden,
 		Fn<void(not_null<UserData*>)> choose) {
 	auto result = object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
@@ -6350,6 +6447,9 @@ rpl::producer<bool> RecentMoneyRecipientsController::shownValue() const {
 			std::move(show),
 			std::move(choose));
 
+	if (hasMoveToMyGiftsRow) {
+		Ui::AddSkip(container);
+	}
 	const auto header = container->add(object_ptr<Ui::RpWidget>(container));
 	const auto label = Ui::CreateChild<Ui::FlatLabel>(
 		header,
@@ -6564,7 +6664,7 @@ public:
 	PaintRoundImageCallback generatePaintUserpicCallback(
 		bool forceRound) override;
 	void paintStatusText(
-		Painter &p,
+		QPainter &p,
 		const style::PeerListItem &st,
 		int x,
 		int y,
@@ -6651,13 +6751,13 @@ QString TonNameResultRow::generateShortName() {
 
 PaintRoundImageCallback TonNameResultRow::generatePaintUserpicCallback(
 		bool forceRound) {
-	return [](Painter &p, int x, int y, int outerWidth, int size) {
+	return [](QPainter &p, int x, int y, int outerWidth, int size) {
 		Ui::EmptyUserpic::PaintCurrency(p, x, y, outerWidth, size);
 	};
 }
 
 void TonNameResultRow::paintStatusText(
-		Painter &p,
+		QPainter &p,
 		const style::PeerListItem &st,
 		int x,
 		int y,
@@ -6670,7 +6770,7 @@ void TonNameResultRow::paintStatusText(
 		: font->elided(_address, availableWidth, Qt::ElideMiddle);
 	p.setFont(font);
 	p.setPen(selected ? st.statusFgOver : st.statusFg);
-	p.drawTextLeft(x, y, outerWidth, text);
+	Ui::DrawTextLeft(p, x, y, outerWidth, text);
 }
 
 TonNameResultController::TonNameResultController(
@@ -7168,11 +7268,6 @@ void WalletSendConfirmBox(
 	AddBoxCloseButton(box);
 }
 
-struct CollectibleTransfer {
-	QString address;
-	std::shared_ptr<CollectibleMedia> media;
-};
-
 struct CollectibleRecipient {
 	QString destination;
 	QString tonName;
@@ -7264,137 +7359,20 @@ void CollectibleTransferBox(
 
 	using ShownFee = std::pair<std::optional<int64>, DetailsFee>;
 	struct State {
-		std::shared_ptr<const PreparedSend> prepared;
-		KeyAuthorization authorization;
-		base::Timer signingWait;
 		rpl::variable<QString> comment;
-		rpl::variable<std::optional<int64>> fee;
-		rpl::variable<SendError> error = SendError::None;
-		rpl::variable<bool> estimating = false;
-		rpl::variable<bool> sending = false;
-		Fn<void()> estimate;
-		Fn<void()> continueSend;
 		ShownFee table;
 		std::optional<ShownFee> built;
-		uint64 owner = 0;
-		uint64 revision = 0;
-		int refusals = 0;
 		bool tableQueued = false;
-		bool requoteQueued = false;
-		bool requoteForced = false;
-		bool unlocking = false;
-		bool submitted = false;
 		bool handedOver = false;
-		rpl::lifetime signingLifetime;
-		// WHY: last, so the key ladder cancelled first finds the rest alive.
-		rpl::lifetime keyLifetime;
+		std::optional<SendPreparation> preparation;
 	};
 	const auto state = box->lifetime().make_state<State>();
-	state->owner = wallet->createPreviewOwner(box->lifetime());
 
 	wallet->transferWalletIdentityChanges(
 	) | rpl::filter([=] {
 		return !current();
 	}) | rpl::take(1) | rpl::on_next([=] {
 		box->closeBox();
-	}, box->lifetime());
-
-	const auto args = [=] {
-		return SendArgs{
-			.destination = recipient.destination,
-			.collectible = address,
-			.userId = recipient.userId,
-			.comment = SendComment{
-				.text = state->comment.current(),
-				.isPublic = true,
-			},
-			.bounce = recipient.bounce,
-		};
-	};
-	state->estimate = [=] {
-		if (state->estimating.current()) {
-			state->requoteQueued = true;
-			return;
-		}
-		const auto text = state->comment.current();
-		if (!CommentFits(text)) {
-			state->prepared = nullptr;
-			state->fee = std::nullopt;
-			state->error = SendError::CommentTooLong;
-			return;
-		}
-		const auto revision = ++state->revision;
-		const auto signing = wallet->signingReady();
-		state->estimating = true;
-		wallet->estimateFee(
-			KeyAuthorization(),
-			state->owner,
-			args(),
-			crl::guard(box, [=](FeeResult result) {
-				if (revision != state->revision) {
-					return;
-				}
-				const auto forced = base::take(state->requoteForced);
-				const auto requote = base::take(state->requoteQueued)
-					&& (forced
-						|| text != state->comment.current()
-						|| signing != wallet->signingReady());
-				const auto error = (result.error == SendError::None
-						&& !result.prepared)
-					? SendError::Failed
-					: result.error;
-				if (requote || error == SendError::QuoteExpired) {
-					state->prepared = nullptr;
-					state->estimating = false;
-					state->estimate();
-				} else {
-					state->prepared = std::move(result.prepared);
-					state->fee = (error == SendError::None)
-						? std::make_optional(result.feeNano)
-						: std::nullopt;
-					state->error = error;
-					state->estimating = false;
-				}
-				if (state->sending.current() && !state->submitted) {
-					state->continueSend();
-				}
-			}));
-	};
-	wallet->signingReadyValue(
-	) | rpl::skip(1) | rpl::on_next([=](bool ready) {
-		if (ready) {
-			state->signingWait.cancel();
-		}
-		if (!state->submitted) {
-			state->prepared = nullptr;
-			state->estimate();
-		}
-	}, box->lifetime());
-	rpl::merge(
-		wallet->sendStateValue() | rpl::skip(1) | rpl::to_empty,
-		wallet->presenceValue() | rpl::skip(1) | rpl::to_empty
-	) | rpl::on_next([=] {
-		if (state->sending.current() || state->submitted) {
-			return;
-		}
-		state->prepared = nullptr;
-		state->requoteForced = true;
-		state->estimate();
-	}, box->lifetime());
-	rpl::merge(
-		wallet->balanceNanoValue() | rpl::skip(1) | rpl::to_empty,
-		wallet->custodyUpdates()
-	) | rpl::on_next([=] {
-		if (state->sending.current()
-			|| state->submitted
-			|| (!state->estimating.current()
-				&& state->prepared
-				&& state->error.current() == SendError::None)) {
-			return;
-		}
-		state->prepared = nullptr;
-		state->requoteForced = true;
-		state->estimate();
 	}, box->lifetime());
 
 	const auto insufficient = [](std::optional<int64> fee, int64 balance) {
@@ -7417,17 +7395,61 @@ void CollectibleTransferBox(
 		}
 		return SendErrorText(error, TransferMinNanos(session));
 	};
-	const auto refusalNow = [=] {
-		return refusalText(
-			state->error.current(),
-			state->fee.current(),
-			wallet->balanceNano());
+	const auto started = [=](SendStarted value) {
+		state->handedOver = true;
+		const auto panel = wallet->panel();
+		if (panel && box->window() == panel->window()) {
+			SetWindowSendOperation(wallet, value.operationId);
+		}
+		show->hideLayer();
 	};
+	const auto sent = [=](SendError error) {
+		if (error == SendError::KeyChanged) {
+			if (weak && !state->handedOver) {
+				weak->closeBox();
+			}
+			if (sessionValid()) {
+				ShowWalletKeyChanged(show);
+			}
+			return;
+		} else if (!current() || state->handedOver) {
+			return;
+		} else if (error == SendError::None
+			|| error == SendError::SubmissionUnknown) {
+			show->hideLayer();
+			return;
+		}
+		state->preparation->refused(error);
+	};
+	const auto preparation = &state->preparation.emplace(
+		SendPreparationDescriptor{
+			.show = show,
+			.current = current,
+			.args = [=] {
+				return std::make_optional(SendArgs{
+					.destination = recipient.destination,
+					.collectible = address,
+					.userId = recipient.userId,
+					.comment = SendComment{
+						.text = state->comment.current(),
+						.isPublic = true,
+					},
+					.bounce = recipient.bounce,
+				});
+			},
+			.blocked = [=](SendError error, std::optional<int64> fee) {
+				const auto balance = wallet->balanceNano();
+				return !refusalText(error, fee, balance).isEmpty();
+			},
+			.started = crl::guard(box, started),
+			.sent = sent,
+		});
+	preparation->start();
 
 	rpl::combine(
-		state->fee.value(),
-		state->estimating.value(),
-		state->error.value()
+		preparation->feeValue(),
+		preparation->estimatingValue(),
+		preparation->errorValue()
 	) | rpl::map([](
 			std::optional<int64> fee,
 			bool estimating,
@@ -7470,8 +7492,8 @@ void CollectibleTransferBox(
 			return !text.isEmpty();
 		}),
 		rpl::combine(
-			state->error.value(),
-			state->fee.value(),
+			preparation->errorValue(),
+			preparation->feeValue(),
 			wallet->balanceNanoValue(),
 			rpl::single(rpl::empty) | rpl::then(Lang::Updated())
 		) | rpl::map([=](
@@ -7493,174 +7515,42 @@ void CollectibleTransferBox(
 		box->scrollToY(ScrollMax);
 	}, box->lifetime());
 
-	const auto pressable = [=] {
-		return !state->sending.current()
-			&& !state->estimating.current()
-			&& refusalNow().isEmpty()
-			&& (state->prepared
-				|| state->error.current() == SendError::SigningUnavailable);
-	};
 	const auto press = [=] {
-		if (!pressable()) {
-			return;
-		}
-		state->sending = true;
-		state->refusals = 0;
-		state->continueSend();
+		preparation->press();
 	};
 	const auto button = box->addButton(
 		BusyFooterLabel(
 			tr::lng_wallet_collectible_send(
 				lt_name,
 				CollectibleNameValue(media, address)),
-			state->sending.value()),
+			preparation->sendingValue()),
 		press).data();
 	rpl::combine(
-		state->sending.value(),
-		state->estimating.value(),
-		state->error.value(),
-		state->fee.value(),
+		preparation->sendingValue(),
+		preparation->estimatingValue(),
+		preparation->errorValue(),
+		preparation->feeValue(),
 		wallet->balanceNanoValue()
 	) | rpl::to_empty | rpl::on_next([=] {
 		SetButtonDisabledLook(
 			button,
-			!state->sending.current() && !pressable());
+			!preparation->sending() && !preparation->pressable());
 	}, button->lifetime());
-	AddBusyFooterSpinner(button, state->sending.value());
+	AddBusyFooterSpinner(button, preparation->sendingValue());
 
 	field->changes() | rpl::on_next([=] {
 		state->comment = field->getLastText();
-		if (!state->sending.current()) {
-			state->estimate();
+		if (!preparation->sending()) {
+			preparation->estimate();
 		}
 	}, field->lifetime());
 	field->submits() | rpl::on_next(press, field->lifetime());
-	state->sending.value() | rpl::on_next([=](bool sending) {
+	preparation->sendingValue() | rpl::on_next([=](bool sending) {
 		field->setDisabled(sending);
 	}, field->lifetime());
 	box->setFocusCallback([=] { field->setFocusFast(); });
 
-	const auto stop = [=] {
-		state->authorization = {};
-		state->signingWait.cancel();
-		state->signingLifetime.destroy();
-		state->sending = false;
-	};
-	const auto acquireKey = [=] {
-		state->keyLifetime.destroy();
-		state->unlocking = true;
-		AcquireWalletKey(
-			show,
-			current,
-			state->keyLifetime,
-			crl::guard(box, [=](KeyAuthorization auth) {
-				state->unlocking = false;
-				if (!state->sending.current() || state->submitted) {
-					return;
-				} else if (!auth.valid()) {
-					stop();
-					return;
-				}
-				state->authorization = std::move(auth);
-				state->continueSend();
-			}),
-			tr::lng_wallet_restore_text());
-	};
-	const auto awaitSigning = [=] {
-		if (state->signingWait.isActive()) {
-			return;
-		}
-		state->signingLifetime.destroy();
-		wallet->signingReadyValue(
-		) | rpl::filter([](bool ready) {
-			return ready;
-		}) | rpl::take(1) | rpl::on_next([=] {
-			state->continueSend();
-		}, state->signingLifetime);
-		state->signingWait.callOnce(kSigningReadyTimeout);
-	};
-	state->signingWait.setCallback([=] {
-		stop();
-		state->error = SendError::Failed;
-	});
-	const auto started = [=](SendStarted value) {
-		state->handedOver = true;
-		const auto panel = wallet->panel();
-		if (panel && box->window() == panel->window()) {
-			wallet->setWindowSend(value.operationId);
-		}
-		show->hideLayer();
-	};
-	const auto sent = [=](SendError error) {
-		if (error == SendError::KeyChanged) {
-			if (weak && !state->handedOver) {
-				weak->closeBox();
-			}
-			if (sessionValid()) {
-				ShowWalletKeyChanged(show);
-			}
-			return;
-		} else if (!current() || state->handedOver) {
-			return;
-		} else if (error == SendError::None
-			|| error == SendError::SubmissionUnknown) {
-			show->hideLayer();
-			return;
-		}
-		state->submitted = false;
-		const auto retry = (error == SendError::QuoteExpired)
-			|| (error == SendError::SigningUnavailable);
-		if (retry && ++state->refusals <= kSendRefusalRetries) {
-			state->estimate();
-			return;
-		}
-		stop();
-		state->error = (error == SendError::QuoteExpired)
-			? SendError::Failed
-			: error;
-	};
-	state->continueSend = [=] {
-		if (!state->sending.current()
-			|| state->submitted
-			|| state->unlocking) {
-			return;
-		} else if (!current()) {
-			stop();
-			return;
-		} else if (state->estimating.current()) {
-			return;
-		} else if (!state->authorization.valid()) {
-			acquireKey();
-			return;
-		} else if (!wallet->signingReady()) {
-			awaitSigning();
-			return;
-		} else if (!state->prepared) {
-			const auto error = state->error.current();
-			const auto retry = (error == SendError::None)
-				|| (error == SendError::SigningUnavailable);
-			if (retry && ++state->refusals <= kSendRefusalRetries) {
-				state->estimate();
-				return;
-			}
-			stop();
-			if (retry) {
-				state->error = SendError::Failed;
-			}
-			return;
-		} else if (!refusalNow().isEmpty()) {
-			stop();
-			return;
-		}
-		state->submitted = true;
-		wallet->send(
-			state->authorization,
-			base::take(state->prepared),
-			crl::guard(session, sent),
-			crl::guard(session, crl::guard(box, started)));
-	};
-
-	state->estimate();
+	preparation->estimate();
 }
 
 void ShowSendRecipientWallet(
@@ -7912,7 +7802,7 @@ void WalletSendBox(
 			editComment,
 			&st::menuIconChatBubble);
 		raw->setForcedOrigin(Ui::PanelAnimation::Origin::TopRight);
-		const auto scope = WindowPaletteScope(box);
+		const auto scope = WindowPaletteScope(raw);
 		raw->popup(toggle->mapToGlobal(QPoint(
 			toggle->width(),
 			toggle->height())));
@@ -8080,14 +7970,7 @@ void WalletSendBox(
 				.decimal = formatted.separator,
 			};
 		}
-		const auto rule = Ui::LookupCurrencyRule(rate.currency);
-		return AmountLabel{
-			.prefix = tr::marked(QChar('~')),
-			.amount = FormatFiatAmount(amount, rate),
-			.decimal = QString(QChar(rule.decimal)),
-			.suffix = u" "_q + rate.currency,
-			.unit = rate.currency,
-		};
+		return GramEquivalentLabel(amount, rate);
 	});
 	const auto amountField = AddAmountField(
 		inner,
@@ -8462,6 +8345,9 @@ void WalletSendBox(
 					case SendError::CollectibleRejected:
 					case SendError::Silent:
 					case SendError::SubmissionUnknown:
+					case SendError::NoWallet:
+					case SendError::WalletNotReady:
+					case SendError::UnsupportedSendMode:
 						fail(result.error);
 						return;
 					}
@@ -8941,7 +8827,7 @@ void WalletSendBox(
 		const auto panel = wallet->panel();
 		if (panel && box->window() == panel->window()) {
 			state->handedOver = true;
-			wallet->setWindowSend(started.operationId);
+			SetWindowSendOperation(wallet, started.operationId);
 			if (const auto content = dynamic_cast<Content*>(panel->inner())) {
 				content->flySendDiamond(started.operationId, amountField);
 			}
@@ -8989,7 +8875,12 @@ void WalletSendBox(
 		if (state->heldFee) {
 			if (const auto quote = draft->quote.current()) {
 				const auto shown = *base::take(state->heldFee);
-				if (shown != QuoteConfirmFee(*quote)) {
+				const auto updated = QuoteConfirmFee(*quote);
+				if (shown.gasless != updated.gasless
+					|| shown.pending != updated.pending
+					|| FeeChangeNeedsConfirmation(
+						shown.feeNano,
+						updated.feeNano)) {
 					const auto held = state->sendAuthorization;
 					stopSending();
 					state->heldAuthorization = held;
@@ -9138,7 +9029,7 @@ void WalletSendBox(
 			return;
 		}
 		// WHY: Enter reaches here whatever the button shows, so a press made
-		// while counting waits and goes on only at the fee shown; this press
+		// while counting waits and checks the displayed fee; this press
 		// answers the previous held press's "review the new fee" refusal.
 		if (state->previewError.current() == SendError::QuoteExpired) {
 			state->previewError = SendError::None;
@@ -9709,9 +9600,15 @@ void WalletSendRecipientBox(
 			0));
 	errorWrap->toggleOn(state->invalid.value());
 	errorWrap->finishAnimating();
+	const auto hasMoveToMyGiftsRow = AddMoveToMyGiftsRow(
+		recipient,
+		show,
+		collectible,
+		state->recentHidden.value());
 	recipient->add(MakeRecentMoneyRecipientsList(
 		box,
 		show,
+		hasMoveToMyGiftsRow,
 		state->recentHidden.value(),
 		choose));
 
@@ -10403,7 +10300,7 @@ void WalletPhraseWarningBox(
 		const auto left = Ui::CreateChild<Ui::RpWidget>(container);
 		left->paintRequest(
 		) | rpl::on_next([=] {
-			auto p = Painter(left);
+			auto p = QPainter(left);
 			icon.paint(p, 0, 0, left->width());
 		}, left->lifetime());
 		left->resize(icon.size());
@@ -10709,53 +10606,6 @@ void PaintAddressGroups(
 	}
 }
 
-void AddAddressPlate(
-		not_null<Ui::VerticalLayout*> container,
-		const QString &address,
-		const style::margins &margin,
-		std::shared_ptr<Ui::Show> show = nullptr) {
-	const auto font = st::walletAddressPlateFont->monospace();
-	const auto inner = st::walletAddressPlateInner;
-	const auto groups = kAddressLength / kAddressGroup;
-	const auto lines = groups / kAddressGroupsPerLine;
-	const auto plate = container->add(
-		object_ptr<Ui::FixedHeightWidget>(
-			container,
-			inner + lines * font->height + inner),
-		margin);
-	plate->paintRequest(
-	) | rpl::on_next([=] {
-		auto p = QPainter(plate);
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
-		p.setBrush(st::windowBgOver);
-		p.drawRoundedRect(
-			plate->rect(),
-			st::walletAddressPlateRadius,
-			st::walletAddressPlateRadius);
-		const auto lineWidth = AddressGroupsWidth(
-			font,
-			address,
-			kAddressGroupsPerLine);
-		const auto left = (plate->width() - lineWidth) / 2;
-		PaintAddressGroups(
-			p,
-			font,
-			address,
-			{ left, inner },
-			kAddressGroupsPerLine);
-	}, plate->lifetime());
-	if (show) {
-		const auto copy = Ui::CreateChild<Ui::AbstractButton>(plate);
-		copy->setClickedCallback(
-			CopyAddressCallback(std::move(show), address));
-		plate->sizeValue(
-		) | rpl::on_next([=](QSize size) {
-			copy->setGeometry(QRect(QPoint(), size));
-		}, copy->lifetime());
-	}
-}
-
 void ShowWrongSecretWords(
 		std::shared_ptr<Main::SessionShow> show,
 		bool outdated,
@@ -10782,12 +10632,14 @@ void ShowWrongSecretWords(
 		if (plate) {
 			AddAddressPlate(
 				box->verticalLayout(),
-				address,
+				rpl::single(address),
 				QMargins(
 					padding.left(),
 					st::walletAddressPlateSkip,
 					padding.right(),
-					padding.bottom()));
+					padding.bottom()),
+				kAddressGroupsPerLine,
+				box->uiShow());
 		}
 		box->addButton(tr::lng_bot_download_retry(), [=] {
 			box->closeBox();
@@ -10827,12 +10679,13 @@ void ShowSendRecipientWallet(
 		});
 		AddAddressPlate(
 			box->verticalLayout(),
-			address,
+			rpl::single(address),
 			QMargins(
 				padding.left(),
 				st::walletAddressPlateSkip,
 				padding.right(),
 				padding.bottom()),
+			kAddressGroupsPerLine,
 			box->uiShow());
 		box->addButton(tr::lng_box_ok(), [=] {
 			box->closeBox();
@@ -11730,6 +11583,10 @@ void WalletBackupPhraseBox(
 			st::walletBackupQuizField,
 			Ui::InputField::Mode::SingleLine),
 		st::walletImportFieldMargin);
+	field->setInputMethodHints(Qt::ImhLatinOnly
+		| Qt::ImhNoAutoUppercase
+		| Qt::ImhNoPredictiveText
+		| Qt::ImhSensitiveData);
 	const auto number = Ui::CreateChild<Ui::FlatLabel>(
 		field,
 		QString::number(index + 1) + QChar('.'),
@@ -12641,6 +12498,10 @@ void WalletImportBox(
 				st::walletImportField,
 				Ui::InputField::Mode::SingleLine),
 			st::walletImportFieldMargin);
+		field->setInputMethodHints(Qt::ImhLatinOnly
+			| Qt::ImhNoAutoUppercase
+			| Qt::ImhNoPredictiveText
+			| Qt::ImhSensitiveData);
 		const auto number = Ui::CreateChild<Ui::FlatLabel>(
 			field,
 			QString::number(index + 1) + QChar('.'),
@@ -13314,7 +13175,7 @@ void WalletConflictBox(
 	box->lifetime().add(closed);
 	const auto wallet = &show->session().wallet();
 
-	box->setStyle(st::walletConflictBox);
+	auto boxActions = Ui::StackedBoxActions(box, st::walletConflictBox);
 	Ui::AddSkip(box->verticalLayout(), st::walletConflictBoxTopSkip);
 	box->addRow(
 		object_ptr<Ui::FlatLabel>(
@@ -13347,36 +13208,27 @@ void WalletConflictBox(
 			if (address.size() == kAddressLength) {
 				AddAddressPlate(
 					content,
-					address,
+					rpl::single(address),
 					QMargins(
 						st::boxRowPadding.left(),
 						st::walletAddressPlateSkip,
 						st::boxRowPadding.right(),
-						st::walletAddressPlateSkip));
+						st::walletAddressPlateSkip),
+					kAddressGroupsPerLine,
+					box->uiShow());
 			} else {
 				Ui::AddSkip(content);
 			}
 			const auto key = record.publicKey;
-			const auto showPhrase = content->add(
-				object_ptr<Ui::RoundButton>(
-					content,
-					tr::lng_wallet_keys_show_phrase(),
-					st::defaultLightButton),
-				st::boxRowPadding,
-				style::al_justify);
-			showPhrase->setFullRadius(true);
+			auto actions = Ui::StackedBoxActions(content);
+			const auto showPhrase = actions.add(
+				tr::lng_wallet_keys_show_phrase());
 			showPhrase->setClickedCallback([=] {
 				WalletRevealFlow(show, key);
 			});
-			Ui::AddSkip(content);
-			const auto switchNow = content->add(
-				object_ptr<Ui::RoundButton>(
-					content,
-					tr::lng_wallet_conflict_switch(),
-					st::attentionBoxButton),
-				st::boxRowPadding,
-				style::al_justify);
-			switchNow->setFullRadius(true);
+			const auto switchNow = actions.add(
+				tr::lng_wallet_conflict_switch(),
+				st::attentionBoxButton);
 			switchNow->setClickedCallback([=] {
 				if (state->busy) {
 					return;
@@ -13426,14 +13278,7 @@ void WalletConflictBox(
 	}, box->lifetime());
 
 	Ui::AddSkip(box->verticalLayout());
-	const auto cancel = box->verticalLayout()->add(
-		object_ptr<Ui::RoundButton>(
-			box,
-			tr::lng_cancel(),
-			st::defaultLightButton),
-		st::boxRowPadding,
-		style::al_justify);
-	cancel->setFullRadius(true);
+	const auto cancel = boxActions.add(tr::lng_cancel());
 	cancel->setClickedCallback([=] {
 		box->closeBox();
 	});
@@ -13712,6 +13557,10 @@ void BalanceInk::playMark(Fn<void()> repaint) {
 		_markLottie->framesCount() - 1);
 }
 
+void BalanceInk::setMarkTint(Fn<CardMarkTint()> tint) {
+	_markTint = std::move(tint);
+}
+
 void BalanceInk::refresh() {
 	const auto &fiatFont = st::walletCardFiatLabel.style.font;
 	const auto exact = (_style != BalanceStyle::Balance);
@@ -13734,8 +13583,6 @@ void BalanceInk::refresh() {
 	const auto qrLeft = CardQrRect(cardWidth).x();
 	const auto sign = (_style == BalanceStyle::Minus)
 		? QString(kMinus)
-		: (_style == BalanceStyle::Plus)
-		? u"+"_q
 		: QString();
 	const auto full = exact
 		? (sign + precise.wholeString)
@@ -13835,9 +13682,10 @@ void BalanceInk::paintMark(
 		if (!_markLottie->animating() && _markLottie->frameIndex() != 0) {
 			_markLottie->jumpTo(0, _markRepaint);
 		}
+		const auto frame = _markLottie->frame();
 		p.drawImage(
 			markDrawRect(fold, _markFrame, _markLottieVisible),
-			_markLottie->frame());
+			_markTint ? _markTinter.apply(frame, _markTint()) : frame);
 	} else {
 		p.drawImage(markDrawRect(fold, monoBox, _markMonoVisible), mono);
 	}
@@ -13849,16 +13697,24 @@ void BalanceInk::paintPass(
 		const BalancePalette &palette,
 		const QImage &mark,
 		bool card,
-		float64 secondaryOpacity) const {
+		float64 secondaryOpacity,
+		BalanceInkLayer layer) const {
+	const auto primary = (layer != BalanceInkLayer::Secondary);
+	const auto secondary = (layer != BalanceInkLayer::Primary);
 	p.save();
 	p.setTransform(groupTransform(fold), true);
-	paintMark(p, fold.fold, mark, card);
+	if (primary) {
+		paintMark(p, fold.fold, mark, card);
+	}
 	_painter.paint(p, {
-		.digits = palette.amount,
+		.digits = primary ? palette.amount : QColor(Qt::transparent),
 		.ticker = palette.secondary,
-		.tickerOpacity = secondaryOpacity,
+		.tickerOpacity = secondary ? secondaryOpacity : 0.,
 	});
 	p.restore();
+	if (!secondary) {
+		return;
+	}
 
 	const auto fiat = fiatRect(fold);
 	const auto fiatScale = BalanceFiatScale(fold.fold);
@@ -13886,10 +13742,15 @@ void BalanceInk::paint(
 		QPainter &p,
 		const CardFold &fold,
 		const QRegion &cardOutline,
-		QRect clip) const {
+		QRect clip,
+		BalanceInkPart part,
+		BalanceInkLayer layer) const {
 	const auto ink = boundingRect(fold);
 	const auto inside = cardOutline.intersected(QRegion(clip));
-	if (inside.intersects(ink)) {
+	if (part != BalanceInkPart::Outside && inside.intersects(ink)) {
+		const auto secondaryOpacity = (layer == BalanceInkLayer::Secondary)
+			? 1.
+			: st::walletCardSecondaryOpacity;
 		p.save();
 		p.setClipRegion(inside, Qt::IntersectClip);
 		paintPass(
@@ -13898,11 +13759,12 @@ void BalanceInk::paint(
 			CardBalancePalette(),
 			_markCard,
 			true,
-			st::walletCardSecondaryOpacity);
+			secondaryOpacity,
+			layer);
 		p.restore();
 	}
 	const auto outside = QRegion(clip) - inside;
-	if (outside.intersects(ink)) {
+	if (part != BalanceInkPart::Card && outside.intersects(ink)) {
 		p.save();
 		p.setClipRegion(outside, Qt::IntersectClip);
 		paintPass(
@@ -13911,7 +13773,8 @@ void BalanceInk::paint(
 			SettledBalancePalette(),
 			_markSettled,
 			false,
-			1.);
+			1.,
+			layer);
 		p.restore();
 	}
 }
@@ -13954,23 +13817,46 @@ QRect BalanceInk::markPaintRect(const CardFold &fold) const {
 	});
 }
 
+[[nodiscard]] rpl::producer<QString> CardAddressValue(
+		not_null<Main::Session*> session) {
+	return session->wallet().presenceValue(
+	) | rpl::map([=](Presence) {
+		return session->wallet().addressFriendly(false);
+	});
+}
+
 void SetupCardBalance(
 		not_null<BalanceInk*> ink,
 		not_null<Main::Session*> session,
 		Fn<void()> repaint,
-		not_null<Ui::RpWidget*> owner) {
-	rpl::combine(
-		session->wallet().balanceNanoValue(),
-		FiatRateValue(session)
-	) | rpl::on_next([=](int64 nano, FiatRate rate) {
+		not_null<Ui::RpWidget*> owner,
+		rpl::producer<int64> balanceNano = nullptr,
+		rpl::producer<QString> fiat = nullptr) {
+	const auto apply = [=](int64 nano, const QString &text) {
 		const auto scope = WindowPaletteScope(owner);
 		ink->setContent(
 			CreditsAmount(
 				nano / Ui::kNanosInOne,
 				nano % Ui::kNanosInOne,
 				CreditsType::Ton),
-			FormatFiat(nano, rate));
+			text);
 		repaint();
+	};
+	auto amount = balanceNano
+		? std::move(balanceNano)
+		: session->wallet().balanceNanoValue();
+	if (fiat) {
+		rpl::combine(
+			std::move(amount),
+			std::move(fiat)
+		) | rpl::on_next(apply, owner->lifetime());
+		return;
+	}
+	rpl::combine(
+		std::move(amount),
+		FiatRateValue(session)
+	) | rpl::on_next([=](int64 nano, FiatRate rate) {
+		apply(nano, FormatFiat(nano, rate));
 	}, owner->lifetime());
 }
 
@@ -14008,14 +13894,18 @@ void SetupCardMark(
 Card::Card(
 	QWidget *parent,
 	std::shared_ptr<Main::SessionShow> show,
-	rpl::producer<TextWithEntities> name)
+	rpl::producer<TextWithEntities> name,
+	rpl::producer<QString> address)
 : RpWidget(parent)
 , _show(std::move(show))
-, _nameStyle(st::defaultTextStyle) {
+, _nameStyle(st::defaultTextStyle)
+, _look(crl::guard(this, [=] { invalidateCache(); })) {
 	_nameStyle.font = st::walletCardNameFont->monospace();
-	_show->session().wallet().presenceValue(
-	) | rpl::on_next([=](Presence) {
-		refreshAddress();
+	auto friendly = address
+		? std::move(address)
+		: CardAddressValue(&_show->session());
+	std::move(friendly) | rpl::on_next([=](const QString &value) {
+		setAddress(value);
 	}, lifetime());
 
 	std::move(name) | rpl::on_next([=](TextWithEntities name) {
@@ -14025,10 +13915,9 @@ Card::Card(
 			kMarkupTextOptions,
 			Core::TextContext({
 				.session = &_show->session(),
-				.repaint = crl::guard(this, [=] { update(); }),
+				.repaint = crl::guard(this, [=] { invalidateCache(); }),
 		}));
 		invalidateCache();
-		update();
 	}, lifetime());
 }
 
@@ -14042,24 +13931,23 @@ const CardFold &Card::fold() const {
 	return _fold;
 }
 
-QPolygonF Card::paintedQuad() const {
-	return _fold.quad;
-}
-
-QPolygonF Card::paintedOutline() const {
-	if (!_fold.valid) {
-		return QPolygonF();
-	}
-	auto path = QPainterPath();
-	path.addRoundedRect(
-		QRectF(_fold.rest),
-		st::walletCardRadius,
-		st::walletCardRadius);
-	return _fold.transform.map(path.toFillPolygon());
-}
-
 void Card::invalidateCache() {
 	_cache = QImage();
+	if (const auto owner = _paintOwner.data()) {
+		owner->update();
+	} else {
+		update();
+	}
+	_invalidations.fire({});
+}
+
+rpl::producer<> Card::invalidations() const {
+	return _invalidations.events();
+}
+
+void Card::liftForeground() {
+	_lifted = true;
+	invalidateCache();
 }
 
 void Card::followCursor() {
@@ -14068,15 +13956,24 @@ void Card::followCursor() {
 	}
 }
 
-QRectF Card::paintedRect() const {
-	return _fold.quad.boundingRect().translated(-QPointF(pos()));
+void Card::setLook(CardLook look, CardLookChange change) {
+	_look.setLook(std::move(look), change);
 }
 
-float64 Card::paintAngle() {
+rpl::producer<bool> Card::lookTransitionValue() const {
+	return _look.runningValue();
+}
+
+CardMarkTint Card::markTint(const BalanceInk &ink) const {
+	const auto card = QRect(QPoint(), restRect().size());
+	return _look.markTint(card, ink.markRect(card));
+}
+
+float64 Card::paintAngle(not_null<QWidget*> paintOwner, QRectF rect) {
 	if (!_angle) {
 		return 0.;
 	}
-	_angle->track(this, this, paintedRect());
+	_angle->track(this, paintOwner, rect);
 	return _angle->value(crl::now());
 }
 
@@ -14088,16 +13985,13 @@ QRect Card::restRect() const {
 		st::walletCardHeight);
 }
 
-void Card::refreshAddress() {
-	auto &wallet = _show->session().wallet();
-	const auto address = wallet.addressFriendly(false);
+void Card::setAddress(const QString &address) {
 	_addressLine1 = _addressLine2 = QString();
 	if (address.size() == kAddressLength) {
 		_addressLine1 = GroupedAddressLine(address, 0);
 		_addressLine2 = GroupedAddressLine(address, kAddressLength / 2);
 	}
 	invalidateCache();
-	update();
 }
 
 void Card::validateCache(float64 angle) {
@@ -14112,113 +14006,93 @@ void Card::validateCache(float64 angle) {
 	_cache = QImage(size, QImage::Format_ARGB32_Premultiplied);
 	_cache.setDevicePixelRatio(ratio);
 	_cache.fill(Qt::transparent);
-	auto q = Painter(&_cache);
+	auto q = QPainter(&_cache);
 	auto hq = PainterHighQualityEnabler(q);
 	paintContent(q, angle);
 }
 
 void Card::paintEvent(QPaintEvent *e) {
-	if (!_fold.valid || _fold.opacity <= 0.) {
-		return;
-	}
-	const auto angle = paintAngle();
-	auto p = Painter(this);
-	if (!_fold.fold) {
-		auto hq = PainterHighQualityEnabler(p);
-		p.translate(restRect().topLeft());
-		paintContent(p, angle);
-		return;
-	}
-	validateCache(angle);
-	auto hq = PainterHighQualityEnabler(p);
-	p.setOpacity(_fold.opacity);
+	auto p = QPainter(this);
 	p.translate(-x(), -y());
-	p.setTransform(_fold.transform, true);
-	p.drawImage(QRectF(_fold.rest), _cache);
+	paintFold(p, _fold, this);
 }
 
-void Card::paintContent(Painter &p, float64 angle) {
+void Card::paintFold(
+		QPainter &p,
+		const CardFold &fold,
+		not_null<QWidget*> paintOwner) {
+	if (!fold.valid || fold.opacity <= 0.) {
+		return;
+	}
+	_paintOwner = paintOwner.get();
+	const auto bounds = fold.quad.boundingRect();
+	const auto angle = paintAngle(paintOwner, p.transform().mapRect(bounds));
+	p.save();
+	auto hq = PainterHighQualityEnabler(p);
+	p.setOpacity(p.opacity() * fold.opacity);
+	if (fold.transform.type() <= QTransform::TxTranslate) {
+		p.translate(bounds.topLeft());
+		paintContent(p, angle);
+	} else {
+		validateCache(angle);
+		p.setTransform(fold.transform, true);
+		p.drawImage(QRectF(fold.rest), _cache);
+	}
+	p.restore();
+}
+
+void Card::paintForeground(QPainter &p, const CardFold &fold) {
+	if (!_lifted || !fold.valid || fold.opacity <= 0.) {
+		return;
+	}
+	p.save();
+	auto hq = PainterHighQualityEnabler(p);
+	p.setOpacity(p.opacity() * fold.opacity);
+	p.setTransform(fold.transform, true);
+	p.translate(fold.rest.topLeft());
+	paintFace(p);
+	p.restore();
+}
+
+void Card::paintContent(QPainter &p, float64 angle) {
+	_look.paint(p, QRect(QPoint(), restRect().size()), angle);
+	if (!_lifted) {
+		paintFace(p);
+	}
+}
+
+void Card::paintFace(QPainter &p) {
 	const auto size = restRect().size();
-	_background.paint(p, QRect(QPoint(), size), angle);
-
 	const auto qr = CardQrRect(size.width());
-	PaintCardQrPlate(p, qr);
-	st::walletCardQrIcon.paintInCenter(p, qr, CardQrIconFg());
+	const auto layout = ComputeCardTextLayout(size, _nameStyle.font);
+	const auto foreground = [&](QPainter &q, QColor ink) {
+		PaintCardQrPlate(q, qr);
+		st::walletCardQrIcon.paintInCenter(q, qr, CardQrIconFg());
 
-	const auto &nameFont = _nameStyle.font;
-	const auto addressFont = st::walletCardAddressFont->monospace();
-	const auto addressBaseline = size.width()
-		- st::walletCardAddressRight
-		- addressFont->height
-		- addressFont->ascent;
-	const auto stripLeft = addressBaseline - addressFont->descent;
-	const auto nameMax = stripLeft
-		- st::walletCardContentSkip
-		- st::walletCardContentLeft;
-	p.setPen(st::activeButtonFg);
-	_name.drawLeftElided(
-		p,
-		st::walletCardContentLeft,
-		size.height() - st::walletCardNameBottom - nameFont->ascent,
-		nameMax,
-		size.width(),
-		1);
+		q.setPen(st::activeButtonFg);
+		_name.drawElided(q, layout.nameLeft, layout.nameTop, layout.nameMax);
 
-	if (!_addressLine1.isEmpty()) {
-		p.setPen(st::windowActiveTextFg);
-		p.setFont(addressFont);
-		p.save();
-		p.translate(addressBaseline, st::walletCardAddressSkip);
-		p.rotate(90);
-		p.drawText(0, 0, _addressLine1);
-		p.drawText(0, -addressFont->height, _addressLine2);
-		p.restore();
-	}
-}
-
-CardFold ComputeCardFold(QRect cardRest, float64 fold) {
-	auto result = CardFold();
-	result.rest = cardRest;
-	result.fold = fold;
-	result.topY = cardRest.top() - cardRest.top() * fold;
-	result.bottomY = result.topY + cardRest.height() * (1. - fold);
-	result.opacity = 1. - std::pow(fold, st::walletCardFoldFadePower);
-	if (result.bottomY - result.topY < kCardFoldMinHeight) {
-		return result;
-	}
-	const auto bottomWidth = cardRest.width()
-		* (1. - (1. - st::walletCardFoldBottomScale) * fold);
-	const auto topWidth = bottomWidth
-		* (1. - (1. - st::walletCardFoldTopScale) * fold);
-	const auto center = cardRest.left() + cardRest.width() / 2.;
-	const auto rest = QRectF(cardRest);
-	const auto restQuad = QPolygonF({
-		rest.topLeft(),
-		rest.topRight(),
-		rest.bottomRight(),
-		rest.bottomLeft(),
-	});
-	auto quad = QPolygonF({
-		QPointF(center - topWidth / 2., result.topY),
-		QPointF(center + topWidth / 2., result.topY),
-		QPointF(center + bottomWidth / 2., result.bottomY),
-		QPointF(center - bottomWidth / 2., result.bottomY),
-	});
-	auto transform = QTransform();
-	if (!QTransform::quadToQuad(restQuad, quad, transform)) {
-		return result;
-	}
-	result.quad = std::move(quad);
-	result.transform = transform;
-	result.valid = true;
-	return result;
+		if (!_addressLine1.isEmpty()) {
+			q.setPen(ink);
+			q.setFont(layout.addressFont);
+			q.save();
+			q.translate(layout.addressBaseline, st::walletCardAddressSkip);
+			q.rotate(90);
+			q.drawText(0, -layout.addressFont->height, _addressLine1);
+			q.drawText(0, 0, _addressLine2);
+			q.restore();
+		}
+	};
+	_look.paintForeground(p, QRect(QPoint(), size), foreground);
 }
 
 Content::Content(
 	not_null<Ui::SeparatePanel*> panel,
-	std::shared_ptr<Main::SessionShow> show)
+	std::shared_ptr<Main::SessionShow> show,
+	std::shared_ptr<WindowPalette> palette)
 : RpWidget(panel)
 , _show(std::move(show))
+, _palette(std::move(palette))
 , _panel(panel)
 , _scroll(this, st::defaultScrollArea)
 , _loadMoreCheck([this] { checkLoadMore(); }) {
@@ -14230,15 +14104,18 @@ Content::Content(
 }
 
 Content::~Content() {
+	_cardLook = nullptr;
 	_show->session().wallet().stopPolling();
 }
 
 [[nodiscard]] bool HistoryShown(not_null<Main::Session*> session) {
 	const auto wallet = &session->wallet();
-	return !wallet->listsGated()
-		&& (!wallet->historyVisibleEmpty()
-			|| !wallet->listedSubmittedTransactions().empty()
-			|| wallet->sendingTransaction(wallet->windowSend()));
+	return CurrentGiftMovePreview(wallet)
+		|| (!wallet->listsGated()
+			&& (!wallet->historyVisibleEmpty()
+				|| !wallet->listedSubmittedTransactions().empty()
+				|| wallet->sendingTransaction(
+					wallet->windowSend().operationId)));
 }
 
 [[nodiscard]] rpl::producer<bool> HistoryShownValue(
@@ -14412,7 +14289,7 @@ void Content::setupContent() {
 		const auto left = Ui::CreateChild<Ui::RpWidget>(about);
 		left->paintRequest(
 		) | rpl::on_next([=] {
-			auto p = Painter(left);
+			auto p = QPainter(left);
 			icon.paint(p, 0, 0, left->width());
 		}, left->lifetime());
 		left->resize(icon.size());
@@ -14493,7 +14370,7 @@ void Content::setupContent() {
 
 	const auto rowsTopSkip = column->add(Ui::CreateSlideSkipWidget(
 		column,
-		st::walletRowsTopSkip));
+		st::walletTransactionsTopSkip));
 	rowsTopSkip->toggleOn(rpl::combine(
 		std::move(collectiblesShown),
 		wallet->collectiblesTabValue(),
@@ -14624,6 +14501,11 @@ void Content::setupContent() {
 		return created;
 	};
 	const auto rebuildList = [=] {
+		auto submitted = wallet->listedSubmittedTransactions();
+		const auto window = WindowSendingRowFor(wallet, submitted);
+		if (_sendingRow && _sendingRow->operationId == window.predecessor) {
+			_sendingRow->operationId = window.operationId;
+		}
 		const auto scrollTop = _scroll->scrollTop();
 		const auto anchor = listWrap->toggled()
 			? CountListAnchor(listedRows(), column, scrollTop - _reserve)
@@ -14634,8 +14516,7 @@ void Content::setupContent() {
 		// then keep their place on screen in one move.
 		place->rebuilding = true;
 		list->clear();
-		const auto &history = wallet->history();
-		auto submitted = wallet->listedSubmittedTransactions();
+		const auto &history = ListedHistory(wallet);
 		// A row sits by date, so old failures stop covering fresh history.
 		ranges::stable_sort(submitted, ranges::greater(), [](const auto &entry) {
 			return entry.item.date.value_or(kUndatedRowDate);
@@ -14651,8 +14532,8 @@ void Content::setupContent() {
 		};
 		auto created = false;
 		if (HistoryShown(&_show->session())) {
-			const auto &op = wallet->windowSend();
-			const auto sending = wallet->sendingTransaction(op);
+			const auto &op = window.operationId;
+			const auto &sending = window.sending;
 			const auto settled = (op.empty() || sending)
 				? end(submitted)
 				: ranges::find(
@@ -14705,7 +14586,7 @@ void Content::setupContent() {
 			const auto skipId = !held
 				? QString()
 				: sending
-				? sending->id
+				? (sending->id.isEmpty() ? window.servedId : sending->id)
 				: kept
 				? kept->id
 				: QString();
@@ -14772,10 +14653,33 @@ void Content::setupContent() {
 	listWrap->finishAnimating();
 
 	const auto collectiblesWrap = column->add(
-		object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+		object_ptr<Ui::SlideWrap<CollectiblesViewport>>(
 			column,
-			object_ptr<Ui::VerticalLayout>(column)));
-	AddCollectiblesList(collectiblesWrap->entity(), _show, media);
+			object_ptr<CollectiblesViewport>(column, listWrap, rowsTopSkip)));
+	const auto host = CardHost{
+		.body = this,
+		.painter = base::make_weak(_cardStickers),
+		.fold = [=] { return cardFold(); },
+		.bring = [=] { _cardFloat->bring(); },
+		.prepareColor = [=](const CardLook &look) { _palette->prepare(look); },
+	};
+	_cardEditor = std::make_unique<CardStickerEditor>(CardEditorArgs{
+		.show = _show,
+		.host = host,
+		.input = _cardButton,
+		.header = _pinned,
+		.squares = AddCollectiblesList(
+			collectiblesWrap->entity()->page(),
+			_scroll.data(),
+			_show,
+			media,
+			host),
+		.repaint = [=](QRect rect) {
+			_pinnedBalance->update(rect);
+			_cardFloat->update();
+		},
+	});
+	_cardEditor->updateInput();
 	collectiblesWrap->toggleOn(wallet->collectiblesTabValue());
 	collectiblesWrap->finishAnimating();
 
@@ -14834,11 +14738,12 @@ void Content::setupContent() {
 	_pinnedBackground->raise();
 	_card->raise();
 	_pinned->raise();
-	_cardButton->raise();
 	_tabsShadow->raise();
 	_headerShadow->raise();
 	_stripShadow->raise();
 	_strip->raise();
+	_cardButton->raise();
+	_cardFloat->widget()->raise();
 
 	const auto local = &_show->session().local();
 	if (!local->readPref<bool>(kIntroTooltipShownPref)) {
@@ -14862,7 +14767,8 @@ void Content::setupPinned() {
 	_pinnedInner = Ui::CreateChild<Ui::VerticalLayout>(_pinned);
 	_pinnedInner->show();
 
-	setupInfoIsland();
+	const auto staking = CreateStakingCountdown(&_show->session(), lifetime());
+	setupInfoIsland(staking);
 
 	Ui::AddSkip(_pinnedInner, st::walletCardTopSkip);
 	_cardPlaceholder = _pinnedInner->add(
@@ -14935,6 +14841,7 @@ void Content::setupPinned() {
 		}
 	}, buttons->lifetime());
 
+	AddStakingCard(_pinnedInner, _show, staking);
 	Ui::AddSkip(_pinnedInner, st::walletHeaderBottomSkip);
 
 	_headerShadow = Ui::CreateChild<Ui::PlainShadow>(this);
@@ -14981,6 +14888,8 @@ void Content::setupPinned() {
 	return result;
 }
 
+} // namespace
+
 void AddIslandRowLabel(
 		not_null<InfoIslandEntry*> button,
 		rpl::producer<TextWithEntities> text,
@@ -15016,7 +14925,9 @@ void AddIslandRowLabel(
 	) | rpl::on_next(updateLabelGeometry, label->lifetime());
 }
 
-void Content::setupInfoIsland() {
+namespace {
+
+void Content::setupInfoIsland(not_null<StakingCountdown*> staking) {
 	auto owned = object_ptr<InfoIsland>(_pinnedInner);
 	const auto island = owned.data();
 	const auto wrap = _pinnedInner->add(
@@ -15028,6 +14939,7 @@ void Content::setupInfoIsland() {
 	setupWaltEntry(island);
 	setupEarningsEntry(island);
 	setupOldWalletEntry(island);
+	AddStakingPendingEntry(island, _show, staking);
 	wrap->toggleOn(island->anyShownValue(), anim::type::normal);
 }
 
@@ -15127,21 +15039,108 @@ void Content::setupProtectRow() {
 
 void Content::setupBalance() {
 	_ink = std::make_unique<BalanceInk>();
+	_ink->setMarkTint([=] { return _card->markTint(*_ink); });
 
 	_pinnedBalance = Ui::CreateChild<Ui::RpWidget>(_pinned);
 	_pinnedBalance->setAttribute(Qt::WA_TransparentForMouseEvents);
 	_pinnedBalance->show();
 	_pinnedBalance->raise();
+	const auto repaintCard = [=] {
+		_pinnedBalance->update(_card->geometry());
+		if (_cardFloat) {
+			_cardFloat->update();
+		}
+	};
+	_cardStickers = std::make_unique<CardStickers>(
+		&_show->session(),
+		OwnCardStickersValue(&_show->session()),
+		repaintCard);
+	_cardForeground = std::make_unique<CardForeground>(CardForegroundArgs{
+		.paint = [=](QPainter &p, const CardFold &fold, QRect clip) {
+			_card->paintForeground(p, fold);
+			_ink->paint(
+				p,
+				fold,
+				cardOutline(),
+				clip,
+				BalanceInkPart::Card,
+				BalanceInkLayer::Primary);
+		},
+		.halo = {
+			.area = [=](const CardFold &fold) {
+				return _ink->boundingRect(fold);
+			},
+			.paint = [=](QPainter &p, const CardFold &fold, QRect clip) {
+				_ink->paint(
+					p,
+					fold,
+					cardOutline(),
+					clip,
+					BalanceInkPart::Card,
+					BalanceInkLayer::Secondary);
+			},
+			.tint = [=] { return _card->markTint(*_ink); },
+			.gifts = [=] { return _cardStickers->settledLayer(); },
+		},
+		.repaint = repaintCard,
+		.changes = _card->invalidations(),
+	});
+	_card->liftForeground();
+	_cardLook = std::make_unique<WindowLookTransition>(
+		WindowLookTransitionArgs{
+			.session = &_show->session(),
+			.stickers = _cardStickers.get(),
+			.panel = _panel,
+			.body = this,
+			.palette = _palette,
+			.fold = [=] { return cardFold(); },
+			.apply = [card = _card](CardLook look, CardLookChange change) {
+				card->setLook(std::move(look), change);
+			},
+		});
+	const auto paintInkAndStickers = [=](
+			QPainter &p,
+			const CardFold &fold,
+			QRect clip) {
+		auto hq = PainterHighQualityEnabler(p);
+		if (clip.intersects(_ink->boundingRect(fold))) {
+			_ink->paint(p, fold, cardOutline(), clip, BalanceInkPart::Outside);
+		}
+		if (fold.valid && fold.opacity > 0.) {
+			_cardStickers->paint(p, fold);
+			_cardForeground->paint(p, fold);
+			_cardStickers->paintAbove(p, fold);
+			if (_cardEditor) {
+				_cardEditor->paint(p, fold);
+			}
+		}
+	};
+	_cardFloat = std::make_unique<CardFloat>(CardFloatArgs{
+		.body = this,
+		.inPlace = [=] {
+			return ComputeCardFold(cardRest(), foldProgress());
+		},
+		.arriving = rpl::combine(
+			_cardStickers->arrivingValue(),
+			_card->lookTransitionValue(),
+			_cardLook->runningValue(),
+			rpl::mappers::_1 || rpl::mappers::_2 || rpl::mappers::_3
+		) | rpl::distinct_until_changed(),
+		.paint = [=](QPainter &p, const CardFold &fold, QRect clip) {
+			_card->paintFold(p, fold, _cardFloat->widget());
+			paintInkAndStickers(p, fold, clip);
+		},
+		.changed = [=] {
+			updatePinned();
+			_titleBalance->update();
+		},
+	});
 	_pinnedBalance->paintRequest(
 	) | rpl::on_next([=](QRect clip) {
-		const auto fold = cardFold();
-		const auto ink = _ink->boundingRect(fold);
-		if (!clip.intersects(ink)) {
-			return;
+		if (!_cardFloat->shown()) {
+			auto p = QPainter(_pinnedBalance);
+			paintInkAndStickers(p, cardFold(), clip);
 		}
-		auto p = QPainter(_pinnedBalance);
-		auto hq = PainterHighQualityEnabler(p);
-		_ink->paint(p, fold, cardOutline(), clip);
 	}, _pinnedBalance->lifetime());
 
 	_titleBalance.reset(Ui::CreateChild<Ui::RpWidget>(window()));
@@ -15165,6 +15164,7 @@ void Content::setupBalance() {
 	const auto repaintBalance = [=] {
 		_pinnedBalance->update();
 		_titleBalance->update();
+		_cardForeground->invalidate();
 		_paintedInk = _ink->boundingRect(cardFold());
 	};
 
@@ -15181,12 +15181,10 @@ void Content::setupBalance() {
 		repaintBalance,
 		this);
 
-	style::PaletteChanged(
-	) | rpl::on_next([=] {
+	WindowPaletteChanged(this) | rpl::on_next([=] {
 		const auto scope = WindowPaletteScope(this);
 		_ink->refresh();
 		_card->invalidateCache();
-		_card->update();
 		_pinnedBackground->update();
 		repaintBalance();
 	}, lifetime());
@@ -15207,18 +15205,20 @@ void Content::setupBalance() {
 		_pinnedBalance->update(mark);
 		_titleBalance->update(
 			mark.translated(0, st::separatePanelTitleHeight));
+		_cardForeground->invalidate();
 	});
 }
 
 const CardFold &Content::cardFold() const {
-	return _card->fold();
+	return _cardFloat->shown() ? _cardFloat->fold() : _card->fold();
 }
 
 QRegion Content::cardOutline() const {
-	if (_card->isHidden()) {
+	const auto &fold = cardFold();
+	if (!fold.valid || fold.opacity <= 0.) {
 		return {};
 	}
-	return QRegion(_card->paintedQuad().toPolygon());
+	return QRegion(fold.quad.toPolygon());
 }
 
 void Content::paintTitle(QPainter &p, float64 fold) {
@@ -15758,16 +15758,12 @@ void Content::updatePinned() {
 		QPoint(rest.left(), 0),
 		rest.bottomRight());
 	_card->setGeometry(cardWidget);
-	_card->setFold(fold);
-	const auto shown = fold.valid && fold.opacity > 0.;
-	if (shown) {
-		const auto outline = _card->paintedOutline();
-		const auto bounds = outline.boundingRect().toAlignedRect();
-		_cardButton->setGeometry(bounds);
-		_cardButton->setMask(QRegion(
-			outline.translated(-bounds.topLeft()).toPolygon()));
+	_cardFloat->update();
+	_card->setFold(_cardFloat->shown() ? CardFold() : fold);
+	const auto presented = cardFold();
+	if (_cardEditor) {
+		_cardEditor->updateInput();
 	}
-	_cardButton->setVisible(shown);
 	_scroll->setVerticalBarTopSkip(height - min);
 	_tabsShadow->setGeometry(0, height, width(), st::lineWidth);
 	_headerShadow->setVisible(height == min);
@@ -15776,7 +15772,7 @@ void Content::updatePinned() {
 	// The card's dirty area is its whole widget rect, which contains
 	// every folded quad, and the ink's is the union of the rects it was
 	// and is painted into.
-	const auto inkPainted = _ink->boundingRect(fold);
+	const auto inkPainted = _ink->boundingRect(presented);
 	const auto inkDirty = _paintedInk.united(inkPainted);
 	_paintedInk = inkPainted;
 	update(cardWidget);
@@ -16038,7 +16034,7 @@ rpl::producer<Ui::ScrollToRequest> CurrencyListWidget::mustScrollTo() const {
 }
 
 void CurrencyListWidget::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	const auto clip = e->rect();
 	p.setClipRect(clip);
 
@@ -16087,7 +16083,7 @@ void CurrencyListWidget::paintEvent(QPaintEvent *e) {
 		const auto textTop = y + st::walletCurrencyRowPadding.top();
 		p.setFont(st::walletCurrencyRowCodeFont);
 		p.setPen(st::walletCurrencyRowCodeFg);
-		p.drawTextLeft(left, textTop, width(), row.code);
+		Ui::DrawTextLeft(p, left, textTop, width(), row.code);
 		if (!row.name.isEmpty()) {
 			const auto codeWidth = st::walletCurrencyRowCodeFont->width(
 				row.code);
@@ -16101,7 +16097,8 @@ void CurrencyListWidget::paintEvent(QPaintEvent *e) {
 				- st::walletCurrencyRowNameSkip;
 			p.setFont(st::normalFont);
 			p.setPen(st::walletCurrencyRowNameFg);
-			p.drawTextLeft(
+			Ui::DrawTextLeft(
+				p,
 				nameLeft,
 				textTop,
 				width(),
@@ -16425,14 +16422,16 @@ rpl::producer<bool> TransactionsShownValue(
 
 base::unique_qptr<Ui::RpWidget> CreateContent(
 		not_null<Ui::SeparatePanel*> panel,
-		std::shared_ptr<Main::SessionShow> show) {
-	return base::make_unique_q<Content>(panel, std::move(show));
+		std::shared_ptr<Main::SessionShow> show,
+		const std::shared_ptr<WindowPalette> &palette) {
+	return base::make_unique_q<Content>(panel, std::move(show), palette);
 }
 
 object_ptr<Ui::RpWidget> MakeWalletCard(
 		QWidget *parent,
 		std::shared_ptr<Main::SessionShow> show,
-		std::shared_ptr<bool> markPlayed) {
+		std::shared_ptr<bool> markPlayed,
+		WalletCardArgs args) {
 	auto result = object_ptr<Ui::FixedHeightWidget>(
 		parent,
 		st::walletCardHeight);
@@ -16442,8 +16441,16 @@ object_ptr<Ui::RpWidget> MakeWalletCard(
 	const auto card = Ui::CreateChild<Card>(
 		raw,
 		show,
-		CardNameValue(&show->session()));
+		(args.name
+			? std::move(args.name)
+			: CardNameValue(&show->session())),
+		std::move(args.address));
 	card->setAttribute(Qt::WA_TransparentForMouseEvents);
+	if (args.look) {
+		std::move(args.look) | rpl::on_next([=](CardLook look) {
+			card->setLook(std::move(look));
+		}, card->lifetime());
+	}
 
 	const auto overlay = Ui::CreateChild<Ui::RpWidget>(raw);
 	overlay->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -16479,19 +16486,20 @@ object_ptr<Ui::RpWidget> MakeWalletCard(
 		ink,
 		&show->session(),
 		[=] { overlay->update(); },
-		raw);
+		raw,
+		std::move(args.balanceNano),
+		std::move(args.fiat));
 	SetupCardMark(ink, raw, std::move(markPlayed), [=] {
 		overlay->update(
 			ink->markPaintRect(ComputeCardFold(raw->rect(), 0.)));
 	});
 
 	rpl::single(rpl::empty) | rpl::then(
-		style::PaletteChanged()
+		WindowPaletteChanged(raw)
 	) | rpl::on_next([=] {
 		const auto scope = WindowPaletteScope(raw);
 		ink->refresh();
 		card->invalidateCache();
-		card->update();
 		overlay->update();
 	}, raw->lifetime());
 
@@ -16555,11 +16563,8 @@ object_ptr<Ui::RpWidget> MakeTransferCard(
 		state->ink.paint(p, ComputeCardFold(rect, 0.), QRegion(rect), clip);
 	}, raw->lifetime());
 
-	const auto amount = args.netNano.value_or(-args.totalNano);
-	const auto magnitude = std::abs(amount);
-	const auto style = (amount > 0)
-		? BalanceStyle::Plus
-		: ((amount < 0) || !args.netNano)
+	const auto total = args.totalNano;
+	const auto style = (total > 0)
 		? BalanceStyle::Minus
 		: BalanceStyle::Exact;
 	FiatRateValue(
@@ -16568,16 +16573,16 @@ object_ptr<Ui::RpWidget> MakeTransferCard(
 		const auto scope = WindowPaletteScope(raw);
 		state->ink.setContent(
 			CreditsAmount(
-				magnitude / Ui::kNanosInOne,
-				magnitude % Ui::kNanosInOne,
+				total / Ui::kNanosInOne,
+				total % Ui::kNanosInOne,
 				CreditsType::Ton),
-			FormatFiat(magnitude, rate),
+			FormatFiat(total, rate),
 			style);
 		raw->update();
 	}, raw->lifetime());
 
 	rpl::single(rpl::empty) | rpl::then(
-		style::PaletteChanged()
+		WindowPaletteChanged(raw)
 	) | rpl::on_next([=] {
 		const auto scope = WindowPaletteScope(raw);
 		state->ink.refresh();
@@ -16590,6 +16595,74 @@ object_ptr<Ui::RpWidget> MakeTransferCard(
 	});
 
 	return result;
+}
+
+void AddAddressPlate(
+		not_null<Ui::VerticalLayout*> container,
+		rpl::producer<QString> address,
+		const style::margins &margin,
+		int groupsPerLine,
+		std::shared_ptr<Ui::Show> show,
+		rpl::producer<bool> spinnerAllowed) {
+	const auto font = st::walletAddressPlateFont->monospace();
+	const auto inner = st::walletAddressPlateInner;
+	const auto lines = kAddressLength / kAddressGroup / groupsPerLine;
+	const auto plate = container->add(
+		object_ptr<Ui::FixedHeightWidget>(
+			container,
+			inner + lines * font->height + inner),
+		margin);
+	const auto value = plate->lifetime().make_state<QString>();
+	plate->paintRequest(
+	) | rpl::on_next([=] {
+		auto p = QPainter(plate);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::windowBgOver);
+		p.drawRoundedRect(
+			plate->rect(),
+			st::walletAddressPlateRadius,
+			st::walletAddressPlateRadius);
+		if (value->isEmpty()) {
+			return;
+		}
+		const auto lineWidth = AddressGroupsWidth(font, *value, groupsPerLine);
+		const auto left = (plate->width() - lineWidth) / 2;
+		PaintAddressGroups(
+			p,
+			font,
+			*value,
+			{ left, inner },
+			groupsPerLine);
+	}, plate->lifetime());
+	const auto &loading = st::walletBusyBoxLoading;
+	const auto side = loading.size.height() + 2 * loading.thickness;
+	const auto spinner = Info::Statistics::InfiniteRadialAnimationWidget(
+		plate,
+		side,
+		&loading);
+	spinner->setAttribute(Qt::WA_TransparentForMouseEvents);
+	Info::Statistics::AddChildToWidgetCenter(plate, spinner);
+	rpl::combine(
+		std::move(address),
+		std::move(spinnerAllowed)
+	) | rpl::on_next([=](const QString &text, bool allowed) {
+		*value = (text.size() == kAddressLength) ? text : QString();
+		spinner->setVisible(allowed && value->isEmpty());
+		plate->update();
+	}, plate->lifetime());
+	if (show) {
+		const auto copy = Ui::CreateChild<Ui::AbstractButton>(plate);
+		copy->setClickedCallback([=] {
+			if (!value->isEmpty()) {
+				CopyAddressCallback(show, *value)();
+			}
+		});
+		plate->sizeValue(
+		) | rpl::on_next([=](QSize size) {
+			copy->setGeometry(QRect(QPoint(), size));
+		}, copy->lifetime());
+	}
 }
 
 void FillMenu(
@@ -16747,7 +16820,9 @@ void ShowSendToUser(
 void ShowCollectibleTransfer(
 		std::shared_ptr<Main::SessionShow> show,
 		std::shared_ptr<CollectibleMedia> media,
-		const QString &collectible) {
+		const QString &collectible,
+		const QString &slug,
+		std::shared_ptr<Data::UniqueGift> unique) {
 	if (!show || !show->valid() || !media || collectible.isEmpty()) {
 		return;
 	}
@@ -16764,6 +16839,8 @@ void ShowCollectibleTransfer(
 			QString(),
 			std::make_shared<const CollectibleTransfer>(CollectibleTransfer{
 				.address = collectible,
+				.slug = slug,
+				.unique = unique,
 				.media = strong,
 			})));
 	});

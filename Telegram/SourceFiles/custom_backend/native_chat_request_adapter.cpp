@@ -168,7 +168,9 @@ struct Store {
 		MTP_string(month),
 		MTPstring(), // phone_country
 		MTP_int(0), // name_change_date
-		MTP_int(0)); // photo_change_date
+		MTP_int(0), // photo_change_date
+		MTP_long(0), // bot_inviter_id
+		MTP_long(0)); // bot_owner_id
 }
 
 void HideNotification(not_null<Main::Session*> session, qint64 userId) {
@@ -378,7 +380,7 @@ public:
 	}
 
 	void draw(
-			Painter &p,
+			QPainter &p,
 			not_null<const MediaGeneric*> owner,
 			const PaintContext &context,
 			int outerWidth) const override {
@@ -444,7 +446,7 @@ public:
 	}
 
 	void draw(
-			Painter &p,
+			QPainter &p,
 			not_null<const MediaGeneric*> owner,
 			const PaintContext &context,
 			int outerWidth) const override {

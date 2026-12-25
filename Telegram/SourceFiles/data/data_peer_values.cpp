@@ -6,12 +6,13 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_peer_values.h"
-
+#include "data/data_user.h"
 #include "lang/lang_keys.h"
+
+#include "base/unixtime.h"
+#include "data/data_changes.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
-#include "data/data_user.h"
-#include "data/data_changes.h"
 #include "data/data_forum_topic.h"
 #include "data/data_session.h"
 #include "data/data_message_reactions.h"
@@ -19,8 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "custom_backend/native_runtime.h"
 #include "main/main_session.h"
 #include "main/main_app_config.h"
-#include "ui/image/image_prepare.h"
-#include "base/unixtime.h"
+#include "main/main_session.h"
 
 namespace Data {
 namespace {
@@ -135,12 +135,6 @@ inline auto RestrictionsValue(
 		not_null<ChannelData*> channel,
 		ChatRestrictions mask) {
 	return FlagsValueWithMask(RestrictionsValue(channel), mask);
-}
-
-inline auto RestrictionValue(
-		not_null<ChannelData*> channel,
-		ChatRestriction flag) {
-	return SingleFlagValue(RestrictionsValue(channel), flag);
 }
 
 inline auto DefaultRestrictionsValue(not_null<ChannelData*> channel) {

@@ -19,7 +19,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/version.h"
 #include "custom_backend/dev_profile.h"
 #include "base/concurrent_timer.h"
-#include "base/options.h"
 
 #include <QtCore/QLoggingCategory>
 #include <QtCore/QStandardPaths>
@@ -27,10 +26,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 extern "C" {
 #include <libavutil/log.h>
+#include <libavutil/mem.h>
 } // extern "C"
 
 namespace Core {
 namespace {
+
+constexpr auto kFFmpegMaxAllocation = size_t(320) * 1024 * 1024;
 
 uint64 InstallationTag = 0;
 
@@ -80,7 +82,7 @@ FilteredCommandLineArguments::FilteredCommandLineArguments(
 		pushArgument(argv[i]);
 	}
 
-#if defined Q_OS_WIN || defined Q_OS_MAC
+#if defined Q_OS_WIN || defined Q_OS_MACOS
 	if (OptionFreeType.value() || OptionHighDpiDownscale.value()) {
 		pushArgument("-platform");
 #ifdef Q_OS_WIN
@@ -89,7 +91,7 @@ FilteredCommandLineArguments::FilteredCommandLineArguments(
 		pushArgument("cocoa:fontengine=freetype");
 #endif // !Q_OS_WIN
 	}
-#endif // Q_OS_WIN || Q_OS_MAC
+#endif // Q_OS_WIN || Q_OS_MACOS
 
 	pushArgument(nullptr);
 }
@@ -125,7 +127,7 @@ void ComputeDebugMode() {
 	auto file = QFile(debugModeSettingPath);
 	if (file.exists() && file.open(QIODevice::ReadOnly)) {
 		Logs::SetDebugEnabled(file.read(1) != "0");
-#if defined _DEBUG && !defined Q_OS_MAC
+#if defined _DEBUG && !defined Q_OS_MACOS
 	} else {
 		Logs::SetDebugEnabled(true);
 #endif
@@ -326,14 +328,15 @@ Launcher::Launcher(int argc, char *argv[])
 : _argc(argc)
 , _argv(argv)
 , _arguments(readArguments(_argc, _argv))
-, _baseIntegration(_argc, _argv)
+, _baseIntegration(new BaseIntegration(_argc, _argv))
 , _initialWorkingDir(QDir::currentPath() + '/') {
 	crl::toggle_fp_exceptions(true);
 
-	base::Integration::Set(&_baseIntegration);
+	base::Integration::Set(_baseIntegration);
 }
 
 Launcher::~Launcher() {
+	base::Integration::Set(nullptr);
 	InstanceSetter::Instance = nullptr;
 }
 
@@ -404,6 +407,7 @@ int Launcher::exec() {
 	// Must be called after options are inited.
 	initHighDpi();
 	initFFmpegMessageLogging();
+	av_max_alloc(kFFmpegMaxAllocation);
 
 	if (Logs::DebugEnabled()) {
 		const auto openalLogPath = QDir::toNativeSeparators(

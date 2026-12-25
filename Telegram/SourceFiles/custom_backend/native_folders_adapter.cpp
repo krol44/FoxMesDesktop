@@ -266,6 +266,8 @@ void ReplyPeerDialogs(
             MTP_int(0)));
     }
     answer.done(MTP_messages_peerDialogs(
+        MTP_flags(0),
+        MTPVector<MTPForumTopic>(),
         MTP_vector<MTPDialog>(dialogs),
         MTP_vector<MTPMessage>(),
         MTP_vector<MTPChat>(),

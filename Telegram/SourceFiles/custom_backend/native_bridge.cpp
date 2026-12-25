@@ -949,7 +949,8 @@ MTPMessageReplyHeader ReplyHeaderFrom(
             MTPVector<MTPMessageEntity>(),
             MTPint(),
             MTPint(),
-            MTP_bytes(QByteArray()));
+            MTP_bytes(QByteArray()),
+            MTPVector<MTPRichText>());
     }
     const auto authorId = external.value("author_id").toVariant().toLongLong();
     const auto authorName = external.value("author_name").toString();
@@ -1005,7 +1006,8 @@ MTPMessageReplyHeader ReplyHeaderFrom(
         MTPVector<MTPMessageEntity>(),
         MTPint(),
         MTPint(),
-        MTP_bytes(QByteArray()));
+        MTP_bytes(QByteArray()),
+        MTPVector<MTPRichText>());
 }
 
 } // namespace
@@ -3280,7 +3282,8 @@ std::optional<NativeBridge::PreparedMessage> NativeBridge::prepareServiceMessage
             MTPVector<MTPMessageEntity>(),
             MTPint(),
             MTPint(),
-            MTP_bytes(QByteArray()));
+            MTP_bytes(QByteArray()),
+            MTPVector<MTPRichText>());
     }
     return PreparedMessage{
         .mtp = MTP_messageService(
@@ -4096,7 +4099,7 @@ void NativeBridge::applyHistorySlice(
 
 SendOptions SendOptionsFrom(const Api::SendOptions &options) {
     auto result = SendOptions{
-        .silent = options.silent,
+        .silent = options.silent.value_or(false),
         .effectId = qint64(options.effectId),
         .mediaTtlSeconds = int(options.ttlSeconds),
     };

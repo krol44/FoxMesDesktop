@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "api/api_toggling_media.h"
+#include "data/stickers/data_stickers.h"
 
 #include "apiwrap.h"
 #include "custom_backend/native_gifs_adapter.h"
@@ -14,9 +15,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_document.h"
 #include "data/data_file_origin.h"
 #include "data/data_session.h"
-#include "data/stickers/data_stickers.h"
-#include "window/window_session_controller.h"
 #include "main/main_session.h"
+#include "window/window_session_controller.h"
 
 namespace Api {
 namespace {
@@ -75,6 +75,9 @@ void ToggleFavedSticker(
 	}
 	auto done = [=] {
 		document->owner().stickers().setFaved(show, document, faved);
+		if (!faved) {
+			document->session().api().refreshFavedStickers();
+		}
 	};
 	ToggleExistingMedia(
 		document,

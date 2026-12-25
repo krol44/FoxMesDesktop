@@ -10,8 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/object_ptr.h"
 #include "base/unique_qptr.h"
 #include "base/weak_ptr.h"
-#include "ui/platform/ui_platform_utility.h"
 #include "ui/layers/layer_widget.h"
+#include "ui/platform/ui_platform_utility.h"
 
 #include <QtCore/QRect>
 #include <QtCore/QSize>
@@ -37,7 +37,7 @@ class StandaloneLayerStack final
 	: public LayerStackDelegate
 	, public base::has_weak_ptr {
 public:
-	StandaloneLayerStack();
+	explicit StandaloneLayerStack(not_null<QWidget*> fallbackToastParent);
 	~StandaloneLayerStack();
 
 	void showBox(
@@ -57,8 +57,7 @@ public:
 		return true;
 	}
 
-	// Top (currently visible) panel, if any. Used as toast parent.
-	[[nodiscard]] QWidget *currentPanel() const;
+	[[nodiscard]] not_null<QWidget*> toastParent() const;
 
 	[[nodiscard]] rpl::producer<> boxAdded() const {
 		return _boxAdded.events();
@@ -76,6 +75,7 @@ private:
 	void closeEntry(SeparatePanel *panel);
 	void hidePanel(base::unique_qptr<SeparatePanel> panel);
 
+	const not_null<QWidget*> _fallbackToastParent;
 	std::vector<Entry> _entries;
 	std::optional<QSize> _anchorOuterSize;
 	Platform::ForeignParent _transientParent;
