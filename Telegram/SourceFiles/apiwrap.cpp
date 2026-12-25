@@ -4340,7 +4340,7 @@ FullMsgId ApiWrap::forwardMessages(
 			std::move(draft),
 			action.history,
 			std::move(successCallback));
-		return;
+		return {};
 	}
 
 	struct SharedCallback {

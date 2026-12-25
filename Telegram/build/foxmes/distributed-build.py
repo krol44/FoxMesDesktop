@@ -298,6 +298,7 @@ def export_shard(build, seed, configuration, index, count, archive):
     files = {
         name for name in files
         if not name.startswith("foxmes-distributed/")
+        and not name.startswith("widget_helper_rust/target/")
         and not Path(name).name.startswith(".ninja")
         and Path(name).name not in ("CMakeCache.txt", "compile_commands.json")
         and not name.endswith(".ninja")

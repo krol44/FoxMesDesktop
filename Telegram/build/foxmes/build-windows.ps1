@@ -12,7 +12,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 if ($env:FOXMES_COLD_BUILD -eq "1") { $env:CCACHE_DISABLE = "1" }
-$version = "1.14.0"
+$version = "1.14.1"
 if (([int]$CompileShard.IsPresent + [int]$LinkOnly.IsPresent + [int]$PrepareObjects.IsPresent) -gt 1) {
     throw "PrepareObjects, CompileShard and LinkOnly are mutually exclusive."
 }
@@ -59,7 +59,7 @@ function Remove-UnusedLibraryFiles() {
         ".lib", ".a", ".exe", ".h", ".hpp", ".inc", ".cmake", ".pc", ".pl", ".bat")
     $keepFragments = @(
         "\include\", "\objects-", "\cache_keys\", "\patches\",
-        "\nv-codec-headers\", "\tdesktop_rust\out\src\")
+        "\qt6_windows7\", "\nv-codec-headers\", "\tdesktop_rust\out\src\")
     # tdesktop_rust compiles these checkouts, so a stale tdesktop_rust key
     # needs their full sources; their cargo target directories are not needed.
     $sourceFragments = @(
@@ -248,7 +248,7 @@ if (-not $PackageOnly) {
 if (-not (Test-Path $executable)) { throw "FoxMes.exe was not found." }
 $versionInfo = (Get-Item $executable).VersionInfo
 if ("$($versionInfo.CompanyName)".Trim() -ne "Foxtail") { throw "Unexpected executable publisher." }
-if ($versionInfo.ProductVersion -notlike "1.14.0*") { throw "Unexpected executable version." }
+if ($versionInfo.ProductVersion -notlike "1.14.1*") { throw "Unexpected executable version." }
 
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ArtifactRoot
 New-Item -ItemType Directory -Force -Path $ArtifactRoot | Out-Null
@@ -293,7 +293,7 @@ if ($observedVersion -ne $version) {
     throw "Unexpected installer version: '$($observedVersion)'."
 }
 if ((Get-AuthenticodeSignature $setup).Status -ne "NotSigned") {
-    throw "The version 1.14.0 installer must be unsigned."
+    throw "The version 1.14.1 installer must be unsigned."
 }
 
 $temporaryRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }

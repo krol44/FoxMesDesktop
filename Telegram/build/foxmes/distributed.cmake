@@ -45,3 +45,13 @@ endfunction()
 if (APPLE)
     cmake_language(DEFER CALL foxmes_wrap_swift_targets "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
+
+function(foxmes_configure_reproducible_helpers)
+    if (MSVC AND TARGET TelegramWidgetHelper)
+        target_link_options(TelegramWidgetHelper PRIVATE /BREPRO)
+    endif()
+endfunction()
+
+if (MSVC)
+    cmake_language(DEFER CALL foxmes_configure_reproducible_helpers)
+endif()

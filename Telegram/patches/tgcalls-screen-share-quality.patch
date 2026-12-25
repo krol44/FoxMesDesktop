@@ -3984,10 +3984,10 @@ index 0000000..1afd46f
 +} // namespace tgcalls
 diff --git a/tgcalls/platform/tdesktop/DesktopHardwareEncoder.cpp b/tgcalls/platform/tdesktop/DesktopHardwareEncoder.cpp
 new file mode 100644
-index 0000000..4324072
+index 0000000..0000000
 --- /dev/null
 +++ b/tgcalls/platform/tdesktop/DesktopHardwareEncoder.cpp
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,518 @@
 +#include "DesktopHardwareEncoder.h"
 +#include "DesktopH264Bitstream.h"
 +#include "tgcalls/ScreenSharing.h"
@@ -4145,8 +4145,8 @@ index 0000000..4324072
 +        // not: reopen only for significant changes, not every BWE sample.
 +        if (NeedsReopen(now)) {
 +            Close();
-+            for (size_t i = 0; i != _pending.size(); ++i) {
-+                _callback->OnDroppedFrame(webrtc::EncodedImageCallback::DropReason::kDroppedByEncoder);
++            for (const auto &dropped : _pending) {
++                _callback->OnFrameDropped(dropped.rtp, 0, true);
 +            }
 +            _pending.clear();
 +            if (!Open()) return Fail("rate reconfiguration failed");
@@ -4181,7 +4181,7 @@ index 0000000..4324072
 +            result = avcodec_send_frame(_context, input);
 +        }
 +        if (result < 0) return Fail("hardware rejected frame");
-+        _pending.push_back({_software->pts, frame.timestamp(), frame.timestamp_us() / 1000,
++        _pending.push_back({_software->pts, frame.rtp_timestamp(), frame.timestamp_us() / 1000,
 +            frame.ntp_time_ms(), now, frame.rotation(), frame.color_space()});
 +        _forceKey = false;
 +        if (!Drain()) return Fail("invalid hardware output");
@@ -4352,7 +4352,7 @@ index 0000000..4324072
 +            }
 +            const auto meta = *at;
 +            for (auto it = _pending.begin(); it != at; ++it) {
-+                _callback->OnDroppedFrame(webrtc::EncodedImageCallback::DropReason::kDroppedByEncoder);
++                _callback->OnFrameDropped(it->rtp, 0, true);
 +            }
 +            _pending.erase(_pending.begin(), std::next(at));
 +            std::vector<uint8_t> bytes;
@@ -4462,11 +4462,12 @@ index 0000000..4324072
 +        return formats;
 +    }
 +    CodecSupport QueryCodecSupport(const webrtc::SdpVideoFormat &format,
-+            std::optional<std::string> scalability) const override {
++            std::optional<std::string> scalability,
++            std::optional<webrtc::Resolution> resolution) const override {
 +        if (format.name == webrtc::kVp8CodecName) return {};
 +        // EncoderInfo reports hardware only after successful initialization.
 +        // Registration of an FFmpeg encoder alone is not proof of a GPU.
-+        return _software.QueryCodecSupport(format, scalability);
++        return _software.QueryCodecSupport(format, scalability, resolution);
 +    }
 +    std::unique_ptr<webrtc::VideoEncoder> Create(const webrtc::Environment &env, const webrtc::SdpVideoFormat &format) override {
 +        if (format.name == webrtc::kVp8CodecName) return nullptr;
@@ -4476,7 +4477,7 @@ index 0000000..4324072
 +        if (mode != format.parameters.end() && mode->second == "1"
 +                && !HardwareBackends().empty()) {
 +            encoder = webrtc::CreateVideoEncoderSoftwareFallbackWrapper(
-+                std::move(encoder), std::make_unique<HardwareH264Encoder>(format));
++                env, std::move(encoder), std::make_unique<HardwareH264Encoder>(format), false);
 +        }
 +        return std::make_unique<SingleStreamEncoder>(std::move(encoder));
 +    }
@@ -4488,8 +4489,9 @@ index 0000000..4324072
 +public:
 +    std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override { return _leaf.GetSupportedFormats(); }
 +    CodecSupport QueryCodecSupport(const webrtc::SdpVideoFormat &format,
-+            std::optional<std::string> scalability) const override {
-+        return _leaf.QueryCodecSupport(format, scalability);
++            std::optional<std::string> scalability,
++            std::optional<webrtc::Resolution> resolution) const override {
++        return _leaf.QueryCodecSupport(format, scalability, resolution);
 +    }
 +    std::unique_ptr<webrtc::VideoEncoder> Create(const webrtc::Environment &env, const webrtc::SdpVideoFormat &format) override {
 +        if (!format.IsCodecInList(GetSupportedFormats())) return nullptr;
@@ -4569,14 +4571,14 @@ index 6407e98..570c45e 100644
  std::unique_ptr<VideoCapturerInterface> DesktopInterface::makeVideoCapturer(webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> source, std::string deviceId, std::function<void(VideoState)> stateUpdated, std::function<void(PlatformCaptureInfo)> captureInfoUpdated, std::shared_ptr<PlatformContext> platformContext, std::pair<int, int> &outResolution) {
 diff --git a/tgcalls/platform/tdesktop/DesktopVideoFrameAdapter.h b/tgcalls/platform/tdesktop/DesktopVideoFrameAdapter.h
 new file mode 100644
-index 0000000..8103fcc
+index 0000000..0000000
 --- /dev/null
 +++ b/tgcalls/platform/tdesktop/DesktopVideoFrameAdapter.h
 @@ -0,0 +1,86 @@
 +#ifndef TGCALLS_DESKTOP_VIDEO_FRAME_ADAPTER_H_
 +#define TGCALLS_DESKTOP_VIDEO_FRAME_ADAPTER_H_
 +
-+#include "media/base/video_broadcaster.h"
++#include "api/video/video_broadcaster.h"
 +#include "common_video/framerate_controller.h"
 +#include <algorithm>
 +#include <functional>
