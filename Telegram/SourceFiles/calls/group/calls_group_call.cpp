@@ -2851,12 +2851,15 @@ void GroupCall::setupOutgoingVideo() {
 					_cameraDeviceId.current().value.toStdString(),
 					false);
 			}
+			_cameraCapture->setState(tgcalls::VideoState::Active);
 			if (_instance) {
 				_instance->setVideoCapture(_cameraCapture);
 			}
-			_cameraCapture->setState(tgcalls::VideoState::Active);
 		} else if (_cameraCapture) {
 			_cameraCapture->setState(tgcalls::VideoState::Inactive);
+			if (CustomBackend::Enabled() && _instance) {
+				_instance->setVideoCapture(nullptr);
+			}
 		}
 		_isSharingCamera = nowActive;
 		markEndpointActive({

@@ -1731,7 +1731,7 @@ index 0000000..2469d58
 +
 +}
 diff --git a/tgcalls/group/GroupInstanceCustomImpl.cpp b/tgcalls/group/GroupInstanceCustomImpl.cpp
-index 29d1c7e..0e5e3b8 100644
+index 29d1c7e..7665807 100644
 --- a/tgcalls/group/GroupInstanceCustomImpl.cpp
 +++ b/tgcalls/group/GroupInstanceCustomImpl.cpp
 @@ -1,4 +1,8 @@
@@ -2259,13 +2259,13 @@ index 29d1c7e..0e5e3b8 100644
          }
          _outgoingVideoSsrcs.simulcastLayers.clear();
          for (int layerIndex = 0; layerIndex < numVideoSimulcastLayers; layerIndex++) {
-@@ -2853,8 +3021,33 @@ public:
+@@ -2853,8 +3021,34 @@ public:
      }
  
      void setVideoCapture(std::shared_ptr<VideoCaptureInterface> videoCapture, bool isInitializing) {
-+        const auto resetScreen = bool(_getVideoSource) && bool(videoCapture)
-+            && !isInitializing && _videoContentType == VideoContentType::Screencast;
++        const auto resetVideo = bool(_getVideoSource) && bool(videoCapture) && !isInitializing;
          _videoCapture = videoCapture;
+-        setVideoSource(videoCaptureToGetVideoSource(std::move(videoCapture)), isInitializing);
 +        if (_adaptiveCamera) _cameraPolicy = GroupCameraPolicy();
 +        ++_captureStatsGeneration;
 +        _captureStats = {};
@@ -2277,23 +2277,25 @@ index 29d1c7e..0e5e3b8 100644
 +            _screenProfile = GetVideoCaptureAssumingSameThread(videoCapture.get())->screenSharingProfile();
 +        }
 +        _performance.reset(_screenProfile.fps, webrtc::TimeMillis());
-         setVideoSource(videoCaptureToGetVideoSource(std::move(videoCapture)), isInitializing);
++        setVideoSource(videoCapture ? videoCaptureToGetVideoSource(std::move(videoCapture)) : nullptr, isInitializing);
 +        if (!isInitializing) {
 +            adjustVideoSendParams();
 +            adjustBitratePreferences(true);
-+            if (resetScreen && _outgoingVideoChannel && !_outgoingVideoSsrcs.simulcastLayers.empty()) {
-+                _threads->getWorkerThread()->BlockingCall([&] {
-+                    RecoverVideoAdaptation(_outgoingVideoChannel->send_channel(),
-+                        _outgoingVideoSsrcs.simulcastLayers[0].ssrc);
-+                });
-+            } else {
-+                generateVideoKeyframe();
++            if (_videoCapture) {
++                if (resetVideo && _outgoingVideoChannel && !_outgoingVideoSsrcs.simulcastLayers.empty()) {
++                    _threads->getWorkerThread()->BlockingCall([&] {
++                        RecoverVideoAdaptation(_outgoingVideoChannel->send_channel(),
++                            _outgoingVideoSsrcs.simulcastLayers[0].ssrc);
++                    });
++                } else {
++                    generateVideoKeyframe();
++                }
 +            }
 +        }
      }
  
      void setAudioOutputDevice(const std::string &id) {
-@@ -2958,7 +3151,7 @@ public:
+@@ -2958,7 +3152,7 @@ public:
              _call.get(),
              _rtpTransport,
              _uniqueRandomIdGenerator.get(),
@@ -2302,7 +2304,7 @@ index 29d1c7e..0e5e3b8 100644
              _sharedVideoInformation.value(),
              123456,
              int64_t(),
-@@ -3212,7 +3405,7 @@ public:
+@@ -3212,7 +3406,7 @@ public:
              _call.get(),
              _rtpTransport,
              _uniqueRandomIdGenerator.get(),
@@ -2311,7 +2313,7 @@ index 29d1c7e..0e5e3b8 100644
              _sharedVideoInformation.value(),
              audioSsrc,
              userId,
-@@ -3405,7 +3598,8 @@ private:
+@@ -3405,7 +3599,8 @@ private:
              if (const auto result = check(_createAudioDeviceModule(&_webrtcEnvironment.task_queue_factory()))) {
                  return result;
              }
@@ -2321,7 +2323,7 @@ index 29d1c7e..0e5e3b8 100644
              FakeAudioDeviceModule::Options options;
              options.num_channels = 1;
              auto result = check(FakeAudioDeviceModule::Creator(nullptr, _externalAudioRecorder, options)(&_webrtcEnvironment.task_queue_factory()));
-@@ -3430,6 +3624,20 @@ private:
+@@ -3430,6 +3625,20 @@ private:
      std::function<void(const int16_t *, size_t, size_t, uint32_t)> _onCaptureFrame;
      std::function<std::shared_ptr<RequestMediaChannelDescriptionTask>(std::vector<uint32_t> const &, std::function<void(std::vector<MediaChannelDescription> &&)>)> _requestMediaChannelDescriptions;
      std::function<void(std::string const &)> _dataChannelMessageReceived;
@@ -2342,7 +2344,7 @@ index 29d1c7e..0e5e3b8 100644
      std::shared_ptr<VideoCaptureInterface> _videoCapture;
      std::shared_ptr<VideoSinkImpl> _videoCaptureSink;
      std::function<webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface>()> _getVideoSource;
-@@ -3477,6 +3685,8 @@ private:
+@@ -3477,6 +3686,8 @@ private:
      std::unique_ptr<webrtc::RtcEventLogNull> _eventLog;
      webrtc::Environment _webrtcEnvironment;
      std::unique_ptr<webrtc::NetEqFactory> _netEqFactory;
@@ -2351,7 +2353,7 @@ index 29d1c7e..0e5e3b8 100644
      std::unique_ptr<webrtc::Call> _call;
      webrtc::LocalAudioSinkAdapter _audioSource;
      webrtc::scoped_refptr<WrappedAudioDeviceModule> _audioDeviceModule;
-@@ -3490,6 +3700,7 @@ private:
+@@ -3490,6 +3701,7 @@ private:
      uint32_t _outgoingAudioSsrc = 0;
  
      std::vector<webrtc::SdpVideoFormat> _availableVideoFormats;
@@ -2359,7 +2361,7 @@ index 29d1c7e..0e5e3b8 100644
      std::vector<GroupVideoPayloadType> _availablePayloadTypes;
      std::optional<GroupVideoPayloadType> _selectedPayloadType;
  
-@@ -3740,3 +3951,11 @@ std::vector<GroupInstanceInterface::AudioDevice> GroupInstanceInterface::getAudi
+@@ -3740,3 +3952,11 @@ std::vector<GroupInstanceInterface::AudioDevice> GroupInstanceInterface::getAudi
  }
  
  } // namespace tgcalls
@@ -3987,7 +3989,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/tgcalls/platform/tdesktop/DesktopHardwareEncoder.cpp
-@@ -0,0 +1,518 @@
+@@ -0,0 +1,532 @@
 +#include "DesktopHardwareEncoder.h"
 +#include "DesktopH264Bitstream.h"
 +#include "tgcalls/ScreenSharing.h"
@@ -4189,8 +4191,22 @@ index 0000000..0000000
 +    }
 +
 +    void SetRates(const RateControlParameters &rates) override {
-+        _paused = !rates.bitrate.get_sum_bps();
-+        if (_paused || rates.framerate_fps <= 0) return;
++        const bool paused = !rates.bitrate.get_sum_bps();
++        if (paused) {
++            if (!_paused) {
++                _paused = true;
++                _forceKey = true;
++                if (_callback) {
++                    for (const auto &dropped : _pending) {
++                        _callback->OnFrameDropped(dropped.rtp, 0, true);
++                    }
++                }
++                _pending.clear();
++            }
++            return;
++        }
++        _paused = false;
++        if (rates.framerate_fps <= 0) return;
 +        _bitrate = rates.bitrate.get_sum_bps();
 +        if (_codec.mode == webrtc::VideoCodecMode::kScreensharing) _bitrate = ClampScreenSharingBitrate(_bitrate);
 +        _fps = std::min<double>(_codec.maxFramerate, rates.framerate_fps);
@@ -4978,7 +4994,7 @@ index 5a57fc9..b0fc22f 100644
  	bool is_capture_started_ = false;
  	SizeInt32 previous_size_{};
 diff --git a/tgcalls/v2/InstanceV2Impl.cpp b/tgcalls/v2/InstanceV2Impl.cpp
-index 5948dea..8076295 100644
+index 5948dea..3eb04f2 100644
 --- a/tgcalls/v2/InstanceV2Impl.cpp
 +++ b/tgcalls/v2/InstanceV2Impl.cpp
 @@ -1,3 +1,5 @@
@@ -5001,7 +5017,7 @@ index 5948dea..8076295 100644
  
 -        _outgoingVideoChannel = _channelManager->CreateVideoChannel(call, webrtc::MediaConfig(), std::to_string(mediaContent.ssrc), false, NativeNetworkingImpl::getDefaulCryptoOptions(), videoOptions, videoBitrateAllocatorFactory);
 +        webrtc::MediaConfig mediaConfig;
-+        mediaConfig.video.periodic_alr_bandwidth_probing = isScreencast;
++        mediaConfig.video.periodic_alr_bandwidth_probing = true;
 +        _outgoingVideoChannel = _channelManager->CreateVideoChannel(call, mediaConfig, std::to_string(mediaContent.ssrc), false, NativeNetworkingImpl::getDefaulCryptoOptions(), videoOptions, videoBitrateAllocatorFactory);
          _threads->getNetworkThread()->BlockingCall([&]() {
              _outgoingVideoChannel->SetRtpTransport(rtpTransport);
@@ -5015,7 +5031,7 @@ index 5948dea..8076295 100644
              }
  
              _outgoingVideoChannel->send_channel()->SetRtpSendParameters(mediaContent.ssrc, rtpParameters);
-@@ -604,14 +609,40 @@ public:
+@@ -604,14 +609,48 @@ public:
      }
  
      void setVideoCapture(std::shared_ptr<VideoCaptureInterface> videoCapture) {
@@ -5053,11 +5069,19 @@ index 5948dea..8076295 100644
 +                    } else if (resetScreen) {
 +                        RecoverVideoAdaptation(channel, _mainSsrc);
 +                    }
++                } else {
++                    auto params = channel->GetRtpSendParameters(_mainSsrc);
++                    for (auto &encoding : params.encodings) {
++                        encoding.min_bitrate_bps = 300000;
++                        encoding.max_bitrate_bps = 2300000;
++                        encoding.max_framerate = 30;
++                    }
++                    channel->SetRtpSendParameters(_mainSsrc, params);
 +                }
              });
  
              const auto weak = std::weak_ptr<OutgoingVideoChannel>(shared_from_this());
-@@ -683,6 +714,62 @@ public:
+@@ -683,6 +722,62 @@ public:
          }
      }
  
@@ -5120,7 +5144,7 @@ index 5948dea..8076295 100644
      uint32_t ssrc() const {
          return _mainSsrc;
      }
-@@ -721,6 +808,13 @@ private:
+@@ -721,6 +816,13 @@ private:
  private:
      std::shared_ptr<Threads> _threads;
  
@@ -5134,7 +5158,7 @@ index 5948dea..8076295 100644
      uint32_t _mainSsrc = 0;
      webrtc::Call *_call = nullptr;
      ChannelManager *_channelManager = nullptr;
-@@ -969,6 +1063,9 @@ public:
+@@ -969,6 +1071,9 @@ public:
      _initialOutputDeviceId(std::move(descriptor.initialOutputDeviceId)),
      _videoCapture(descriptor.videoCapture) {
          webrtc::DeprecatedGlobalFieldTrials::Set(
@@ -5144,7 +5168,7 @@ index 5948dea..8076295 100644
              "WebRTC-Audio-MinimizeResamplingOnMobile/Enabled/"
              "WebRTC-Audio-iOS-Holding/Enabled/"
              "WebRTC-IceFieldTrials/skip_relay_to_non_relay_connections:true/"
-@@ -1147,8 +1244,8 @@ public:
+@@ -1147,8 +1252,8 @@ public:
          peerConnectionFactoryDependencies.audio_encoder_factory = webrtc::CreateAudioEncoderFactory<webrtc::AudioEncoderOpus, webrtc::AudioEncoderL16>();
          peerConnectionFactoryDependencies.audio_decoder_factory = webrtc::CreateAudioDecoderFactory<webrtc::AudioDecoderOpus, webrtc::AudioDecoderL16>();
  
@@ -5155,7 +5179,7 @@ index 5948dea..8076295 100644
  
          peerConnectionFactoryDependencies.adm = _audioDeviceModule;
  
-@@ -1176,6 +1273,7 @@ public:
+@@ -1176,6 +1281,7 @@ public:
          _threads->getWorkerThread()->BlockingCall([&]() {
              webrtc::CallConfig callConfig(_webrtcEnvironment, _threads->getNetworkThread());
              callConfig.audio_state = _channelManager->media_engine()->voice().GetAudioState();
@@ -5163,7 +5187,7 @@ index 5948dea..8076295 100644
              _call = peerConnectionFactoryDependencies.media_factory->CreateCall(std::move(callConfig));
  
              SetAudioInputDeviceById(_audioDeviceModule.get(), _devicesConfig.audioInputId);
-@@ -1239,7 +1337,18 @@ public:
+@@ -1239,7 +1345,18 @@ public:
          }, webrtc::TimeDelta::Millis(delayMs));
      }
  
@@ -5182,7 +5206,7 @@ index 5948dea..8076295 100644
          const auto weak = std::weak_ptr<InstanceV2ImplInternal>(shared_from_this());
          _threads->getWorkerThread()->PostTask([weak]() {
              auto strong = weak.lock();
-@@ -2048,6 +2157,20 @@ public:
+@@ -2048,6 +2165,20 @@ public:
          }
      }
  
@@ -5203,10 +5227,13 @@ index 5948dea..8076295 100644
      void setRequestedVideoAspect(float aspect) {
      }
  
-@@ -2193,6 +2316,19 @@ public:
-         if (_outgoingVideoChannel) {
-             _outgoingVideoChannel->setMaxBitrate(1000 * 1024);
+@@ -2191,7 +2322,30 @@ public:
+             _outgoingAudioChannel->setMaxBitrate(32 * 1024);
          }
+         if (_outgoingVideoChannel) {
+-            _outgoingVideoChannel->setMaxBitrate(1000 * 1024);
++            _outgoingVideoChannel->setMaxBitrate(2300000);
++        }
 +        if (_screencastCapture) {
 +            const auto profile = GetVideoCaptureAssumingSameThread(_screencastCapture.get())->screenSharingProfile();
 +            if (_outgoingScreencastChannel) _outgoingScreencastChannel->setMaxBitrate(profile.maxBitrate);
@@ -5219,11 +5246,20 @@ index 5948dea..8076295 100644
 +            _threads->getWorkerThread()->BlockingCall([&]() {
 +                _call->GetTransportControllerSend()->SetSdpBitrateParameters(preferences);
 +            });
-+        }
++        } else if (_videoCapture) {
++            webrtc::BitrateConstraints preferences;
++            preferences.min_bitrate_bps = 100000;
++            if (resetStartBitrate) {
++                preferences.start_bitrate_bps = 1200000;
++            }
++            preferences.max_bitrate_bps = 3200000;
++            _threads->getWorkerThread()->BlockingCall([&]() {
++                _call->GetTransportControllerSend()->SetSdpBitrateParameters(preferences);
++            });
+         }
      }
  
- private:
-@@ -2266,6 +2402,8 @@ private:
+@@ -2266,6 +2420,8 @@ private:
  
      std::unique_ptr<webrtc::RtcEventLogNull> _eventLog;
      std::unique_ptr<webrtc::TaskQueueFactory> _taskQueueFactory;
@@ -5232,7 +5268,7 @@ index 5948dea..8076295 100644
      std::unique_ptr<webrtc::Call> _call;
      webrtc::LocalAudioSinkAdapter _audioSource;
      webrtc::scoped_refptr<webrtc::AudioDeviceModule> _audioDeviceModule;
-@@ -2290,6 +2428,7 @@ private:
+@@ -2290,6 +2446,7 @@ private:
      std::optional<std::string> _outgoingVideoChannelId;
      std::shared_ptr<OutgoingVideoChannel> _outgoingVideoChannel;
      std::optional<std::string> _outgoingScreencastChannelId;
@@ -5240,7 +5276,7 @@ index 5948dea..8076295 100644
      std::shared_ptr<OutgoingVideoChannel> _outgoingScreencastChannel;
  
      bool _isBatteryLow = false;
-@@ -2343,6 +2482,12 @@ void InstanceV2Impl::setVideoCapture(std::shared_ptr<VideoCaptureInterface> vide
+@@ -2343,6 +2500,12 @@ void InstanceV2Impl::setVideoCapture(std::shared_ptr<VideoCaptureInterface> vide
      });
  }
  
@@ -5253,7 +5289,7 @@ index 5948dea..8076295 100644
  void InstanceV2Impl::setRequestedVideoAspect(float aspect) {
      _internal->perform([aspect](InstanceV2ImplInternal *internal) {
          internal->setRequestedVideoAspect(aspect);
-@@ -2410,13 +2555,7 @@ void InstanceV2Impl::setEchoCancellationStrength(int strength) {
+@@ -2410,13 +2573,7 @@ void InstanceV2Impl::setEchoCancellationStrength(int strength) {
  }
  
  std::vector<std::string> InstanceV2Impl::GetVersions() {
@@ -5268,7 +5304,7 @@ index 5948dea..8076295 100644
  }
  
  int InstanceV2Impl::GetConnectionMaxLayer() {
-@@ -2462,3 +2601,11 @@ bool Register<InstanceV2Impl>() {
+@@ -2462,3 +2619,11 @@ bool Register<InstanceV2Impl>() {
  }
  
  } // namespace tgcalls

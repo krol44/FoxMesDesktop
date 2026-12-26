@@ -12,7 +12,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 if ($env:FOXMES_COLD_BUILD -eq "1") { $env:CCACHE_DISABLE = "1" }
-$version = "1.14.1"
+$version = "1.14.2"
 if (([int]$CompileShard.IsPresent + [int]$LinkOnly.IsPresent + [int]$PrepareObjects.IsPresent) -gt 1) {
     throw "PrepareObjects, CompileShard and LinkOnly are mutually exclusive."
 }
@@ -120,6 +120,7 @@ if (-not $PackageOnly) {
     Apply-Patch "lib_ui-animated-icon-webm.patch" "Telegram\lib_ui"
     Apply-Patch "lib_base-screen-capture-settings-mac.patch" "Telegram\lib_base"
     Apply-Patch "lib_webrtc-screen-capture-permission-mac.patch" "Telegram\lib_webrtc"
+    Apply-Patch "lib_webrtc-system-audio-win.patch" "Telegram\lib_webrtc"
     Apply-Patch "tgcalls-screen-share-quality.patch" "Telegram\ThirdParty\tgcalls"
     Apply-Patch "tgcalls-call-recovery.patch" "Telegram\ThirdParty\tgcalls"
     Apply-Patch "cmake-bzip2-stub.patch" "cmake"
@@ -248,7 +249,7 @@ if (-not $PackageOnly) {
 if (-not (Test-Path $executable)) { throw "FoxMes.exe was not found." }
 $versionInfo = (Get-Item $executable).VersionInfo
 if ("$($versionInfo.CompanyName)".Trim() -ne "Foxtail") { throw "Unexpected executable publisher." }
-if ($versionInfo.ProductVersion -notlike "1.14.1*") { throw "Unexpected executable version." }
+if ($versionInfo.ProductVersion -notlike "1.14.2*") { throw "Unexpected executable version." }
 
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ArtifactRoot
 New-Item -ItemType Directory -Force -Path $ArtifactRoot | Out-Null
@@ -293,7 +294,7 @@ if ($observedVersion -ne $version) {
     throw "Unexpected installer version: '$($observedVersion)'."
 }
 if ((Get-AuthenticodeSignature $setup).Status -ne "NotSigned") {
-    throw "The version 1.14.1 installer must be unsigned."
+    throw "The version 1.14.2 installer must be unsigned."
 }
 
 $temporaryRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
