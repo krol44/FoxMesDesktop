@@ -3336,13 +3336,14 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
 				.start = true,
 				.peer = (inPeer != nullptr),
 			};
+			const auto weak = base::make_weak(this);
 			process->requestId = CustomBackend::Search::SearchInChats(
 				&session(),
 				_searchQuery,
 				inPeer,
 				0,
 				[=](MTPmessages_Messages result, mtpRequestId requestId) {
-					if (process->requestId == requestId) {
+					if (weak && process->requestId == requestId) {
 						searchReceived(type, result, process);
 					}
 				});
@@ -3576,13 +3577,14 @@ void Widget::searchMore() {
 				.start = !process->lastId,
 				.peer = (searchInPeer() != nullptr),
 			};
+			const auto weak = base::make_weak(this);
 			process->requestId = CustomBackend::Search::SearchInChats(
 				&session(),
 				_searchQuery,
 				searchInPeer(),
 				process->lastId.bare,
 				[=](MTPmessages_Messages result, mtpRequestId requestId) {
-					if (process->requestId == requestId) {
+					if (weak && process->requestId == requestId) {
 						searchReceived(type, result, process);
 					}
 				});

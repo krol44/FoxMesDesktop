@@ -494,6 +494,14 @@ void ApiClient::users(const QString &query, Callback done) {
     jsonRequest("GET", path, {}, std::move(done));
 }
 
+void ApiClient::searchCommunities(const QString &query, Callback done) {
+    QUrlQuery q;
+    if (!query.isEmpty()) q.addQueryItem("q", query);
+    auto path = QString("/chats/search");
+    if (!q.isEmpty()) path += "?" + q.toString(QUrl::FullyEncoded);
+    jsonRequest("GET", path, {}, std::move(done));
+}
+
 void ApiClient::user(qint64 userId, Callback done) {
     jsonRequest("GET", QString("/users/%1").arg(userId), {}, std::move(done));
 }

@@ -937,6 +937,10 @@ void GroupInfoBox::createChannel(
 void GroupInfoBox::checkInviteLink() {
 	Expects(_createdChannel != nullptr);
 
+	if (CustomBackend::HideGroupExtras) {
+		channelReady();
+		return;
+	}
 	if (!_createdChannel->inviteLink().isEmpty()) {
 		channelReady();
 	} else if (_createdChannel->isFullLoaded() && !_creatingInviteLink) {

@@ -552,11 +552,14 @@ bool ShareBox::searchByUsername(bool searchCache) {
 			_peopleQuery = query;
 			_peopleFull = false;
 			if (CustomBackend::Enabled()) {
+				const auto guard = base::make_weak(this);
 				_peopleRequest = CustomBackend::Search::SearchPeersFound(
 					_descriptor.session,
 					_peopleQuery,
 					[=](MTPcontacts_Found result, mtpRequestId requestId) {
-						peopleDone(result, requestId);
+						if (guard) {
+							peopleDone(result, requestId);
+						}
 					});
 				_peopleQueries.insert(_peopleRequest, _peopleQuery);
 				return false;

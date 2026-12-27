@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "base/weak_ptr.h"
+
 namespace Main {
 class Session;
 } // namespace Main
@@ -27,7 +29,7 @@ struct PeerSearchResult {
     std::vector<SponsoredSearchResult> sponsored;
 };
 
-class PeerSearch final {
+class PeerSearch final : public base::has_weak_ptr {
 public:
     enum class Type {
         WithSponsored,

@@ -351,7 +351,11 @@ void Provider::requestMore(
 	}
 	list->requestCursors.push_back(cursor);
 	const auto token = ++list->requestToken;
+	const auto guard = base::make_weak(this);
 	const auto done = [=](const Api::GlobalMediaResult &result) {
+		if (!guard) {
+			return;
+		}
 		const auto list = listForQuery(query);
 		if (list->requestToken != token) {
 			return;

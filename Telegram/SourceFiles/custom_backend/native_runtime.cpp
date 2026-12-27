@@ -504,7 +504,13 @@ void UploadPeerPhoto(
     const auto channel = peer->asChannel();
     const auto bridge = channel ? BridgeFor(&peer->session()) : nullptr;
     if (bridge) {
-        bridge->uploadCommunityPhoto(channel, std::move(image), std::move(done));
+        bridge->uploadCommunityPhoto(
+            channel,
+            std::move(image),
+            std::move(done),
+            QByteArray(),
+            0.,
+            std::move(failed));
     }
 }
 

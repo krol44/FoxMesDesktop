@@ -68,6 +68,15 @@ void Intercept(
 	not_null<NativeBridge*> bridge,
 	not_null<History*> history,
 	const TextWithEntities &text);
+struct PostedComment {
+	QString error;
+	int status = 0;
+	qint64 channelId = 0;
+	qint64 postId = 0;
+	qint64 rootId = 0;
+	qint64 commentId = 0;
+	QJsonObject payload;
+};
 void PostThreadComment(
 	not_null<NativeBridge*> bridge,
 	not_null<History*> history,
@@ -75,13 +84,27 @@ void PostThreadComment(
 	MsgId rootId,
 	QJsonObject body,
 	const QString &operationId,
-	Fn<void(QString error, int status)> done);
+	Fn<void(PostedComment)> done);
+void ApplyPostedComment(
+	not_null<NativeBridge*> bridge,
+	not_null<History*> history,
+	const PostedComment &posted);
+void DeletePostedComment(
+	not_null<NativeBridge*> bridge,
+	not_null<History*> history,
+	const PostedComment &posted);
 [[nodiscard]] QString FailureText(const QString &error);
+[[nodiscard]] MsgId RootOf(not_null<HistoryItem*> item);
 void EditComment(
 	not_null<NativeBridge*> bridge,
 	not_null<HistoryItem*> item,
 	const TextWithEntities &text,
 	Fn<void(QString)> done);
+void DeleteComments(
+	not_null<NativeBridge*> bridge,
+	not_null<History*> history,
+	const std::vector<int32_t> &ids,
+	Fn<void()> done);
 void SetCommentReactions(
 	not_null<NativeBridge*> bridge,
 	not_null<HistoryItem*> item,

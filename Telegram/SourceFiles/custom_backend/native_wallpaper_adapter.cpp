@@ -11,6 +11,7 @@ This file is part of FoxMes Desktop.
 #include "core/core_settings.h"
 #include "data/data_document.h"
 #include "ui/chat/chat_theme.h"
+#include "data/data_channel.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_wall_paper.h"
@@ -517,7 +518,9 @@ void SetNoneForPeer(not_null<PeerData*> peer) {
     SaveChoice(peer, QJsonObject{{ "wallpaper", QJsonObject{{ "none", true }} }});
 }
 void ResetForPeer(not_null<PeerData*> peer) {
-    SaveChoice(peer, QJsonObject{{ "reset_wallpaper", "self" }});
+    const auto channel = peer->asChannel();
+    const auto scope = (channel && channel->amCreator()) ? u"both"_q : u"self"_q;
+    SaveChoice(peer, QJsonObject{{ "reset_wallpaper", scope }});
 }
 void RevertForPeer(not_null<PeerData*> peer) {
     SaveChoice(peer, QJsonObject{{ "revert", true }});

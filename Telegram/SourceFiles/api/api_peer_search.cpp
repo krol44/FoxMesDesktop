@@ -70,10 +70,14 @@ void PeerSearch::request(
 void PeerSearch::requestPeers() {
 	if (CustomBackend::Enabled()) {
 		const auto query = _query;
+		const auto guard = base::make_weak(this);
 		CustomBackend::Search::SearchPeers(
 			_session,
 			query,
 			[=](PeerSearchResult parsed) {
+				if (!guard) {
+					return;
+				}
 				auto &cache = _cache[query];
 				cache.peersReady = true;
 				cache.result.my = std::move(parsed.my);

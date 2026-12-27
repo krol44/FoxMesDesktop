@@ -1019,7 +1019,7 @@ ReplyTarget ReplyTargetFrom(History *history, const FullReplyTo &replyTo) {
     const auto peer = (history && replyTo.messageId.peer == history->peer->id)
         ? PeerId()
         : replyTo.messageId.peer;
-    return ReplyTarget{ .messageId = replyTo.messageId.msg.bare, .peer = peer };
+    return ReplyTarget{ .messageId = replyTo.messageId.msg.bare, .peer = peer, .topicRootId = replyTo.topicRootId };
 }
 
 NativeBridge::NativeBridge(Main::Session *session)
@@ -1980,7 +1980,8 @@ ChannelData *NativeBridge::applyCommunityChat(
         chat.value("photo_video_start_ts").toDouble());
     EnsureBarSettingsKnown(channel);
     if (!member
-        && TopicChannels::IsTopicChannel(linked)
+        && (TopicChannels::IsTopicChannel(linked)
+            || !linked.value("username").toString().isEmpty())
         && !_bottomLoadedChats.contains(chatId)) {
         const auto history = _session->data().history(channel);
         if (history->loadedAtBottom()) {
@@ -1989,6 +1990,64 @@ ChannelData *NativeBridge::applyCommunityChat(
     }
     if (member) {
         applyChatConfig(channel, chat);
+        _chatByPeer[channel->id.value] = chatId;
+        _peerByChat[chatId] = channel->id.value;
+    }
+    return channel;
+}
+
+ChannelData *NativeBridge::applyCommunitySearchResult(
+        const QJsonObject &chat,
+        bool member) {
+    const auto chatId = chat.value("id").toVariant().toLongLong();
+    if (chatId <= 0) {
+        return nullptr;
+    }
+    // Search results omit active calls, wallpaper/theme, and notification settings.
+    // Never overwrite a community whose full state is already cached in the bridge.
+    if (_communityChats.contains(chatId)) {
+        if (const auto channel = _session->data().channelLoaded(ChannelId(chatId))) {
+            return channel;
+        }
+    }
+    const auto me = client().meId();
+    const auto linked = PeerStatuses::Merge(
+        _session,
+        peerFromChannel(ChannelId(chatId)),
+        TopicChannels::WithDiscussion(chat));
+    const auto channel = _session->data().processChat(
+        Community::Channel(linked, me, member))->asChannel();
+    if (!channel) {
+        return nullptr;
+    }
+    PeerStatuses::Apply(_session, channel, linked);
+    auto cached = linked;
+    cached.insert(u"_partial"_q, true);
+    _communityChats[chatId] = cached;
+    if (TopicChannels::IsTopicChannel(linked)) {
+        const auto discussion = TopicChannels::DiscussionChat(linked);
+        const auto discussionId = discussion.value("id").toVariant().toLongLong();
+        if (!_communityChats.contains(discussionId)) {
+            applyCommunityChat(discussion, false);
+        }
+    }
+    applyCommunityPhoto(
+        channel,
+        chat.value("photo_url").toString(),
+        chat.value("photo_video_url").toString(),
+        chat.value("photo_video_size").toInt(),
+        chat.value("photo_video_start_ts").toDouble());
+    EnsureBarSettingsKnown(channel);
+    if (!member
+        && (TopicChannels::IsTopicChannel(linked)
+            || !linked.value("username").toString().isEmpty())
+        && !_bottomLoadedChats.contains(chatId)) {
+        const auto history = _session->data().history(channel);
+        if (history->loadedAtBottom()) {
+            history->setNotLoadedAtBottom();
+        }
+    }
+    if (member) {
         _chatByPeer[channel->id.value] = chatId;
         _peerByChat[chatId] = channel->id.value;
     }
@@ -2091,6 +2150,25 @@ MTPEphemeralMessage NativeBridge::welcomeMessage(
     if (!entities.v.isEmpty()) {
         flags |= Flag::f_entities;
     }
+    auto media = std::optional<MTPMessageMedia>();
+    const auto attachments = welcome.value("attachments").toArray();
+    if (!attachments.isEmpty() && attachments.at(0).isObject()) {
+        media = MediaFromAttachment(
+            _session,
+            attachments.at(0).toObject(),
+            LocalAttachment(),
+            std::nullopt,
+            0);
+    }
+    if (const auto sticker = welcome.value("sticker").toObject()
+        ; !sticker.isEmpty() && !media) {
+        if (auto stickerMedia = StickerSets::MessageMedia(_session, sticker)) {
+            media = std::move(stickerMedia);
+        }
+    }
+    if (media) {
+        flags |= Flag::f_media;
+    }
     return MTP_ephemeralMessage(
         MTP_flags(flags),
         MTP_int(welcome.value("id").toInt()),
@@ -2102,7 +2180,7 @@ MTPEphemeralMessage NativeBridge::welcomeMessage(
         MTP_int(unixTime(welcome.value("date").toString())),
         MTP_string(welcome.value("text").toString()),
         std::move(entities),
-        MTPMessageMedia(),
+        media ? std::move(*media) : MTPMessageMedia(),
         MTPReplyMarkup(),
         MTPMessageReplyHeader(),
         MTPRichMessage(),
@@ -2192,7 +2270,9 @@ void NativeBridge::reapplyCommunityChat(qint64 chatId) {
             i->second.value("photo_video_url").toString(),
             i->second.value("photo_video_size").toInt(),
             i->second.value("photo_video_start_ts").toDouble());
-        applyChatConfig(channel, i->second);
+        if (!i->second.value(u"_partial"_q).toBool()) {
+            applyChatConfig(channel, i->second);
+        }
     }
 }
 
@@ -2772,7 +2852,8 @@ void NativeBridge::removeChat(qint64 chatId) {
     _bottomLoadedChats.erase(chatId);
     const auto preview = _communityChats.find(chatId);
     const auto keepPreview = (preview != _communityChats.end())
-        && TopicChannels::IsTopicChannel(preview->second);
+        && (TopicChannels::IsTopicChannel(preview->second)
+            || !preview->second.value("username").toString().isEmpty());
     const auto previewChat = keepPreview ? preview->second : QJsonObject();
     _communityChats.erase(chatId);
     if (const auto history = _session->data().historyLoaded(peerId)) {
@@ -2798,7 +2879,12 @@ qint64 NativeBridge::historyChatIdFor(History *history) const {
         return 0;
     }
     const auto chatId = qint64(peerToChannel(channel->id).bare);
-    return TopicChannels::IsTopicChannel(communityChat(chatId)) ? chatId : 0;
+    const auto chat = communityChat(chatId);
+    return (TopicChannels::IsTopicChannel(chat)
+        || !channel->username().isEmpty()
+        || !chat.value("username").toString().isEmpty())
+        ? chatId
+        : 0;
 }
 
 PeerId NativeBridge::peerForChatId(qint64 chatId) const {
@@ -3793,7 +3879,7 @@ void NativeBridge::requestHistoryMessages(
 		if (!history->folderKnown()) {
 			history->clearFolder();
 		}
-		if (chatIdFor(history)) {
+		if (historyChatIdFor(history)) {
 			syncPinnedMessages(history, chatId);
 		}
 		fetchHistoryMessages(history, chatId, query, done, fail, 0);
@@ -4102,6 +4188,7 @@ SendOptions SendOptionsFrom(const Api::SendOptions &options) {
         .silent = options.silent.value_or(false),
         .effectId = qint64(options.effectId),
         .mediaTtlSeconds = int(options.ttlSeconds),
+        .welcomeTemplate = options.welcomeTemplate,
     };
     if (options.scheduled == Api::kScheduledUntilOnlineTimestamp) {
         result.deliverWhenOnline = true;
@@ -4360,10 +4447,39 @@ void NativeBridge::sendSticker(
         ReplyTarget replyTo,
         const QString &reuseClientNonce,
         const SendOptions &options) {
-    if (!history || TopicChannels::IsDiscussionPeer(history->peer)) {
+    if (!history) {
         return;
     }
     const auto weak = QPointer<NativeBridge>(this);
+    if (options.welcomeTemplate) {
+        const auto chatId = chatIdFor(history);
+        if (chatId <= 0) {
+            return;
+        }
+        auto body = QJsonObject{
+            { "sticker_id", qint64(sticker.id) },
+            { "operation_id", QUuid::createUuid().toString(QUuid::WithoutBraces) },
+        };
+        client().communityRequest(
+            "POST",
+            QString("/chats/%1/welcome-messages").arg(chatId),
+            body,
+            [weak, history](QJsonDocument doc, QString error, int) {
+                if (!weak || !history) return;
+                if (!error.isEmpty() || !doc.isObject()) {
+                    ShowSettingsToast(weak->_session, history->peer, error.isEmpty() ? u"Failed to add welcome sticker"_q : error);
+                    return;
+                }
+                weak->_session->api().applyUpdates(MTP_updates(
+                    MTP_vector<MTPUpdate>(1, MTP_updateNewEphemeralMessage(
+                        weak->welcomeMessage(doc.object(), true))),
+                    MTP_vector<MTPUser>(),
+                    MTP_vector<MTPChat>(),
+                    MTP_int(base::unixtime::now()),
+                    MTP_int(0)));
+            });
+        return;
+    }
     const auto media = MTP_messageMediaDocument(
         MTP_flags(MTPDmessageMediaDocument::Flag::f_document),
         StickerSets::Document(_session, sticker),
@@ -4371,6 +4487,58 @@ void NativeBridge::sendSticker(
         MTPPhoto(),
         MTPint(),
         MTPint());
+    if (TopicChannels::IsDiscussionPeer(history->peer)) {
+        const auto author = LocalMessageAuthor(history);
+        auto flags = author.flags;
+        if (replyTo) {
+            flags |= MessageFlag::HasReplyInfo;
+        }
+        const auto item = history->addNewLocalMessage({
+            .id = _session->data().nextLocalMessageId(),
+            .flags = flags,
+            .from = author.from,
+            .replyTo = ReplyToFromServerId(history, replyTo),
+            .date = base::unixtime::now(),
+            .postAuthor = author.postAuthor,
+        }, TextWithEntities(), media).get();
+        if (!item) {
+            return;
+        }
+        const auto clientNonce = reuseClientNonce.isEmpty()
+            ? QUuid::createUuid().toString(QUuid::WithoutBraces)
+            : reuseClientNonce;
+        rememberPendingSend(
+            item,
+            clientNonce,
+            replyTo,
+            QString(),
+            {},
+            {},
+            TextWithEntities(),
+            {},
+            {},
+            false,
+            MsgId(),
+            PeerId());
+        _pendingSends[item->id.bare].sticker = sticker;
+        _pendingSends[item->id.bare].sendOptions = options;
+        _pendingSends[item->id.bare].committing = true;
+        _session->data().sendHistoryChangeNotifications();
+        const auto localId = item->id.bare;
+        TopicChannels::PostThreadComment(
+            this,
+            history,
+            MsgId(replyTo.messageId),
+            replyTo.topicRootId,
+            QJsonObject{ { "sticker_id", qint64(sticker.id) } },
+            clientNonce,
+            [weak, history, localId](TopicChannels::PostedComment posted) {
+                if (weak) {
+                    weak->finishCommentSend(history, { localId }, posted);
+                }
+            });
+        return;
+    }
     if (options.scheduled()) {
         const auto raw = history;
         const auto nonce = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -4591,6 +4759,9 @@ void NativeBridge::dropOptimisticItems(
         return;
     }
     for (const auto localId : localIds) {
+        if (!localId) {
+            continue;
+        }
         if (const auto item = _session->data().message(
                 history->peer->id,
                 MsgId(localId))) {
@@ -4619,6 +4790,15 @@ void NativeBridge::sendFiles(
     nonces.reserve(files.size());
     for (auto index = 0; index != int(files.size()); ++index) {
         const auto &file = files[index];
+        auto nonce = (index < int(reuseClientNonces.size())
+            && !reuseClientNonces[index].isEmpty())
+            ? reuseClientNonces[index]
+            : QUuid::createUuid().toString(QUuid::WithoutBraces);
+        if (options.welcomeTemplate) {
+            localIds.push_back(0);
+            nonces.push_back(std::move(nonce));
+            continue;
+        }
         auto local = LocalAttachment{
             .bytes = (UploadIsPhoto(file) || !file.content.isEmpty())
                 ? LoadUploadBytes(file)
@@ -4639,14 +4819,10 @@ void NativeBridge::sendFiles(
             EffectId(options.effectId));
         if (!item) {
             for (const auto localId : localIds) {
-                failPendingSend(localId, kSendNoStatus);
+                if (localId) failPendingSend(localId, kSendNoStatus);
             }
             return;
         }
-        auto nonce = (index < int(reuseClientNonces.size())
-            && !reuseClientNonces[index].isEmpty())
-            ? reuseClientNonces[index]
-            : QUuid::createUuid().toString(QUuid::WithoutBraces);
         rememberPendingSend(
             item,
             nonce,
@@ -4665,18 +4841,59 @@ void NativeBridge::sendFiles(
     }
     _session->data().sendHistoryChangeNotifications();
     const auto weak = QPointer<NativeBridge>(this);
+    struct UploadChain {
+        std::atomic<bool> cancelled{ false };
+        ApiClient::CancelHandle currentCancel;
+    };
+    const auto chain = std::make_shared<UploadChain>();
+    const auto cancelChain = [weak, history, localIds, chain] {
+        if (chain->cancelled.exchange(true)) {
+            return;
+        }
+        if (auto handle = std::exchange(chain->currentCancel, nullptr)) {
+            handle();
+        }
+        if (!weak) {
+            return;
+        }
+        bool hasOptimistic = false;
+        for (const auto pendingId : localIds) {
+            if (pendingId) {
+                hasOptimistic = true;
+                weak->clearPendingSend(pendingId);
+            }
+        }
+        if (history && hasOptimistic) {
+            crl::on_main([weak, history, localIds] {
+                if (weak && history) {
+                    weak->dropOptimisticItems(history, localIds);
+                    weak->_session->data().sendHistoryChangeNotifications();
+                }
+            });
+        }
+    };
+    for (const auto pendingId : localIds) {
+        if (const auto i = _pendingSends.find(pendingId)
+            ; i != _pendingSends.end()) {
+            i->second.cancelUpload = cancelChain;
+        }
+    }
     const auto forceFile = files.front().forceFile;
-    auto upload = [weak, history, files = std::move(files), trimmedCaption, replyTo, localIds, nonces, forceFile, options](UploadTarget target) mutable {
-        if (!weak || !history) return;
+    auto upload = [weak, history, files = std::move(files), trimmedCaption, replyTo, localIds, nonces, forceFile, options, chain](UploadTarget target) mutable {
+        if (!weak || !history || chain->cancelled.load()) return;
         const auto chatId = target.chatId;
-        const auto failAll = [weak, history, localIds](
+        const auto failAll = [weak, history, localIds, chain, welcome = options.welcomeTemplate](
                 int status,
                 QString error = QString()) {
-            if (!SendMayBeRetried(status) && !error.isEmpty()) {
-                ShowSettingsToast(weak->_session, history->peer, error);
+            if (!weak || !history || chain->cancelled.load()) return;
+            if ((welcome || !SendMayBeRetried(status)) && (!error.isEmpty() || welcome)) {
+                ShowSettingsToast(
+                    weak->_session,
+                    history->peer,
+                    error.isEmpty() ? u"Failed to upload welcome media"_q : error);
             }
             for (const auto localId : localIds) {
-                weak->failPendingSend(localId, status);
+                if (localId) weak->failPendingSend(localId, status);
             }
         };
         if (chatId <= 0 && target.topicId <= 0) {
@@ -4689,16 +4906,54 @@ void NativeBridge::sendFiles(
         auto posters = std::make_shared<QMap<qint64, QString>>();
         auto meta = std::make_shared<QMap<qint64, AttachmentMeta>>();
         auto next = std::make_shared<std::function<void()>>();
-        *next = [weak, history, target, chatId, files = std::move(files), trimmedCaption, replyTo, localIds, nonces, forceFile, options, failAll, index, ids, posters, meta, weakNext = std::weak_ptr<std::function<void()>>(next)]() mutable {
+        *next = [weak, history, target, chatId, files = std::move(files), trimmedCaption, replyTo, localIds, nonces, forceFile, options, failAll, chain, index, ids, posters, meta, weakNext = std::weak_ptr<std::function<void()>>(next)]() mutable {
             const auto next = weakNext.lock();
-            if (!weak || !history || !next) return;
+            if (!weak || !history || !next || chain->cancelled.load()) return;
             if (*index >= files.size()) {
+                chain->currentCancel = nullptr;
                 for (const auto localId : localIds) {
                     if (const auto i = weak->_pendingSends.find(localId)
                         ; i != weak->_pendingSends.end()) {
                         i->second.committing = true;
                         i->second.cancelUpload = nullptr;
                     }
+                }
+                if (options.welcomeTemplate) {
+                    auto attachments = QJsonArray();
+                    for (const auto id : *ids) {
+                        attachments.push_back(id);
+                    }
+                    const auto outgoing = weak->entitiesToJson(
+                        trimmedCaption.entities,
+                        trimmedCaption.text);
+                    auto body = QJsonObject{
+                        { "text", trimmedCaption.text },
+                        { "entities", outgoing },
+                        { "attachment_ids", attachments },
+                        { "force_file", forceFile },
+                        { "attachment_posters", AttachmentPostersJson(*posters) },
+                        { "attachment_meta", AttachmentMetaJson(*meta) },
+                        { "operation_id", nonces.front() },
+                    };
+                    weak->client().communityRequest(
+                        "POST",
+                        QString("/chats/%1/welcome-messages").arg(chatId),
+                        body,
+                        [weak, history](QJsonDocument doc, QString error, int) {
+                            if (!weak || !history) return;
+                            if (!error.isEmpty() || !doc.isObject()) {
+                                ShowSettingsToast(weak->_session, history->peer, error.isEmpty() ? u"Failed to add welcome media"_q : error);
+                                return;
+                            }
+                            weak->_session->api().applyUpdates(MTP_updates(
+                                MTP_vector<MTPUpdate>(1, MTP_updateNewEphemeralMessage(
+                                    weak->welcomeMessage(doc.object(), true))),
+                                MTP_vector<MTPUser>(),
+                                MTP_vector<MTPChat>(),
+                                MTP_int(base::unixtime::now()),
+                                MTP_int(0)));
+                        });
+                    return;
                 }
                 if (target.topicId > 0) {
                     auto body = TopicChannels::CommentBody(
@@ -4717,12 +4972,12 @@ void NativeBridge::sendFiles(
                         weak.data(),
                         history,
                         MsgId(replyTo.messageId),
-                        MsgId(),
+                        replyTo.topicRootId,
                         std::move(body),
                         nonces.front(),
-                        [weak, history, localIds](QString error, int status) {
+                        [weak, history, localIds](TopicChannels::PostedComment posted) {
                             if (weak) {
-                                weak->finishCommentSend(history, localIds, error, status);
+                                weak->finishCommentSend(history, localIds, posted);
                             }
                         });
                     return;
@@ -4818,8 +5073,9 @@ void NativeBridge::sendFiles(
             const auto file = files[fileIndex];
             const auto localId = localIds[fileIndex];
             const auto isPhoto = UploadIsPhoto(file);
-            const auto uploaded = [weak, next, ids, posters, meta, file, target, failAll](QJsonDocument doc, QString error, int status) {
-                if (!weak) return;
+            const auto uploaded = [weak, next, ids, posters, meta, file, target, failAll, chain](QJsonDocument doc, QString error, int status) {
+                if (!weak || chain->cancelled.load()) return;
+                chain->currentCancel = nullptr;
                 if (!error.isEmpty() || !doc.isObject()) {
                     LOG(("NativeBridge: attachment upload failed (%1, %2)"
                         ).arg(status).arg(error));
@@ -4858,17 +5114,18 @@ void NativeBridge::sendFiles(
                     (*next)();
                     return;
                 }
-                weak->client().uploadData(
+                chain->currentCancel = weak->client().uploadData(
                     u"cover.jpg"_q,
                     file.cover,
                     u"image/jpeg"_q,
                     target,
                     false,
-                    [weak, next, posters, id](
+                    [weak, next, posters, id, chain](
                             QJsonDocument doc,
                             QString error,
                             int status) {
-                        if (!weak) return;
+                        if (!weak || chain->cancelled.load()) return;
+                        chain->currentCancel = nullptr;
                         const auto url = doc.object()
                             .value("data").toObject()
                             .value("url").toString().trimmed();
@@ -4883,10 +5140,10 @@ void NativeBridge::sendFiles(
                     {},
                     u"photo"_q);
             };
-            const auto onProgress = [weak, localId, isPhoto](
+            const auto onProgress = [weak, localId, isPhoto, chain](
                     qint64 sent,
                     qint64 total) {
-                if (!weak || total <= 0) return;
+                if (!weak || !localId || total <= 0 || chain->cancelled.load()) return;
                 const auto mediaId = LocalAttachmentMediaId(localId);
                 auto &owner = weak->_session->data();
                 if (isPhoto) {
@@ -4909,28 +5166,14 @@ void NativeBridge::sendFiles(
                     owner.requestDocumentViewRepaint(document);
                 }
             };
-            const auto cancelled = std::make_shared<std::atomic<bool>>(false);
-            const auto uploadCancel = std::make_shared<ApiClient::CancelHandle>();
-            const auto cancel = [cancelled, uploadCancel] {
-                cancelled->store(true);
-                if (*uploadCancel) {
-                    (*uploadCancel)();
-                }
-            };
-            for (const auto pendingId : localIds) {
-                const auto i = weak->_pendingSends.find(pendingId);
-                if (i != weak->_pendingSends.end()) {
-                    i->second.cancelUpload = cancel;
-                }
-            }
             const auto uploadReady = [=] {
-                if (!weak || cancelled->load()) return;
+                if (!weak || chain->cancelled.load()) return;
                 const auto path = (file.prepared
                     && !file.prepared->transcodedTempPath.isEmpty())
                     ? file.prepared->transcodedTempPath
                     : file.path;
                 if (!path.isEmpty()) {
-                    *uploadCancel = weak->client().uploadFile(
+                    chain->currentCancel = weak->client().uploadFile(
                         path,
                         file.mime,
                         target,
@@ -4940,7 +5183,7 @@ void NativeBridge::sendFiles(
                         file.kind,
                         file.displayName);
                 } else if (!file.content.isEmpty()) {
-                    *uploadCancel = weak->client().uploadData(
+                    chain->currentCancel = weak->client().uploadData(
                         file.displayName.isEmpty() ? u"upload.bin"_q : file.displayName,
                         file.content,
                         file.mime,
@@ -4960,20 +5203,22 @@ void NativeBridge::sendFiles(
                 uploadReady();
                 return;
             }
-            const auto document = weak->_session->data().document(
-                LocalAttachmentMediaId(localId));
-            if (document->uploadingData) {
-                document->uploadingData->preparing = true;
-                document->uploadingData->prepareProgress = 0.;
+            if (localId) {
+                const auto document = weak->_session->data().document(
+                    LocalAttachmentMediaId(localId));
+                if (document->uploadingData) {
+                    document->uploadingData->preparing = true;
+                    document->uploadingData->prepareProgress = 0.;
+                }
             }
             crl::async([=] {
                 auto lastReported = -1.;
                 const auto progress = [&](float64 value) {
-                    if (cancelled->load()) return false;
-                    if (value - lastReported >= 0.01 || value >= 1.) {
+                    if (chain->cancelled.load()) return false;
+                    if (localId && (value - lastReported >= 0.01 || value >= 1.)) {
                         lastReported = value;
                         crl::on_main([=] {
-                            if (!weak || cancelled->load()) return;
+                            if (!weak || chain->cancelled.load()) return;
                             auto &owner = weak->_session->data();
                             const auto document = owner.document(
                                 LocalAttachmentMediaId(localId));
@@ -4983,13 +5228,13 @@ void NativeBridge::sendFiles(
                             }
                         });
                     }
-                    return !cancelled->load();
+                    return !chain->cancelled.load();
                 };
                 const auto result = Media::Encode::TranscodeVideo(
                     *prepared->videoSource,
                     progress);
                 crl::on_main([=] {
-                    if (!weak || cancelled->load()) {
+                    if (!weak || chain->cancelled.load()) {
                         QFile::remove(result.path);
                         return;
                     }
@@ -5002,27 +5247,29 @@ void NativeBridge::sendFiles(
                     prepared->transcodedTempPath = result.path;
                     prepared->filepath = result.path;
                     prepared->filesize = size;
-                    const auto i = weak->_pendingSends.find(localId);
-                    if (i != weak->_pendingSends.end()) {
-                        i->second.localAttachment.path = result.path;
-                        i->second.localAttachment.bytes = QByteArray();
-                        for (auto &file : i->second.files) {
-                            file.path = result.path;
-                            file.content = QByteArray();
+                    if (localId) {
+                        const auto i = weak->_pendingSends.find(localId);
+                        if (i != weak->_pendingSends.end()) {
+                            i->second.localAttachment.path = result.path;
+                            i->second.localAttachment.bytes = QByteArray();
+                            for (auto &file : i->second.files) {
+                                file.path = result.path;
+                                file.content = QByteArray();
+                            }
                         }
+                        auto &owner = weak->_session->data();
+                        const auto document = owner.document(
+                            LocalAttachmentMediaId(localId));
+                        document->setLocation(Core::FileLocation(result.path));
+                        document->size = size;
+                        if (document->uploadingData) {
+                            document->uploadingData->size = size;
+                            document->uploadingData->offset = 0;
+                            document->uploadingData->preparing = false;
+                            document->uploadingData->prepareProgress = 1.;
+                        }
+                        owner.requestDocumentViewRepaint(document);
                     }
-                    auto &owner = weak->_session->data();
-                    const auto document = owner.document(
-                        LocalAttachmentMediaId(localId));
-                    document->setLocation(Core::FileLocation(result.path));
-                    document->size = size;
-                    if (document->uploadingData) {
-                        document->uploadingData->size = size;
-                        document->uploadingData->offset = 0;
-                        document->uploadingData->preparing = false;
-                        document->uploadingData->prepareProgress = 1.;
-                    }
-                    owner.requestDocumentViewRepaint(document);
                     uploadReady();
                 });
             });
@@ -5033,7 +5280,8 @@ void NativeBridge::sendFiles(
         upload(UploadTarget{
             .topicId = TopicChannels::UploadTopicOf(
                 history,
-                MsgId(replyTo.messageId)),
+                MsgId(replyTo.messageId),
+                replyTo.topicRootId),
         });
     } else {
         ensureChat(history, [upload = std::move(upload)](qint64 chatId) mutable {
@@ -5079,6 +5327,7 @@ void NativeBridge::sendComment(
         TextWithEntities(),
         {});
     const auto localId = item->id.bare;
+    _pendingSends[localId].committing = true;
     _session->data().sendHistoryChangeNotifications();
     const auto weak = QPointer<NativeBridge>(this);
     TopicChannels::PostThreadComment(
@@ -5088,9 +5337,9 @@ void NativeBridge::sendComment(
         rootId,
         TopicChannels::CommentBody(this, history, text),
         nonce,
-        [weak, history, localId](QString error, int status) {
+        [weak, history, localId](TopicChannels::PostedComment posted) {
             if (weak) {
-                weak->finishCommentSend(history, { localId }, error, status);
+                weak->finishCommentSend(history, { localId }, posted);
             }
         });
 }
@@ -5098,22 +5347,42 @@ void NativeBridge::sendComment(
 void NativeBridge::finishCommentSend(
         History *history,
         const std::vector<qint64> &localIds,
-        const QString &error,
-        int status) {
-    if (error.isEmpty()) {
+        const TopicChannels::PostedComment &posted) {
+    bool cancelled = false;
+    for (const auto localId : localIds) {
+        if (const auto i = _pendingSends.find(localId)
+            ; i != _pendingSends.end() && i->second.cancelledAfterCommit) {
+            cancelled = true;
+            break;
+        }
+    }
+    if (posted.error.isEmpty()) {
         for (const auto localId : localIds) {
             clearPendingSend(localId);
         }
         dropOptimisticItems(history, localIds);
+        if (history) {
+            if (cancelled) {
+                TopicChannels::DeletePostedComment(this, history, posted);
+            } else {
+                TopicChannels::ApplyPostedComment(this, history, posted);
+            }
+        }
+    } else if (cancelled) {
+        for (const auto localId : localIds) {
+            finishPendingDraftSave(localId, base::unixtime::now());
+            clearPendingSend(localId);
+        }
+        dropOptimisticItems(history, localIds);
     } else {
-        if (!SendMayBeRetried(status) && history) {
+        if (!SendMayBeRetried(posted.status) && history) {
             ShowSettingsToast(
                 _session,
                 history->peer,
-                TopicChannels::FailureText(error));
+                TopicChannels::FailureText(posted.error));
         }
         for (const auto localId : localIds) {
-            failPendingSend(localId, status);
+            failPendingSend(localId, posted.status);
         }
     }
     _session->data().sendHistoryChangeNotifications();
@@ -5407,6 +5676,10 @@ void NativeBridge::deleteMessages(
     };
     if (!history) {
         finish();
+        return;
+    }
+    if (TopicChannels::IsDiscussionPeer(history->peer)) {
+        TopicChannels::DeleteComments(this, history, ids, finish);
         return;
     }
     const auto chatId = chatIdFor(history);
@@ -6489,7 +6762,7 @@ void NativeBridge::requestChatMedia(
         qint64 around,
         int limit,
         std::function<void(MediaPage)> done) {
-    const auto chatId = chatIdFor(history);
+    const auto chatId = historyChatIdFor(history);
     if (!history || !chatId || kind.isEmpty()) {
         if (done) done({});
         return;
@@ -6803,7 +7076,7 @@ void NativeBridge::syncPinnedMessages(History *history, qint64 chatId) {
 
 void NativeBridge::requestPinnedMessages(History *history) {
     if (!history) return;
-    const auto chatId = chatIdFor(history);
+    const auto chatId = historyChatIdFor(history);
     if (chatId <= 0) return;
     syncPinnedMessages(history, chatId);
 }

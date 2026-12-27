@@ -267,9 +267,14 @@ mtpRequestId RequestGlobal(
 		Data::MessagePosition offsetPosition,
 		Fn<void(Api::GlobalMediaResult)> done) {
 	const auto kind = KindFor(type);
+	const auto weak = base::make_weak(session);
 	const auto bridge = session ? BridgeFor(session) : nullptr;
 	if (!bridge || kind.isEmpty()) {
-		crl::on_main([done] { done({}); });
+		crl::on_main([weak, done] {
+			if (weak) {
+				done({});
+			}
+		});
 		return kBridgeGlobalMarker;
 	}
 	const auto before = offsetPosition
@@ -280,11 +285,15 @@ mtpRequestId RequestGlobal(
 		query,
 		before,
 		kMediaLimit,
-		[=](NativeBridge::GlobalMediaPage page) {
+		[weak, done = std::move(done)](NativeBridge::GlobalMediaPage page) {
+			const auto strong = weak.get();
+			if (!strong) {
+				return;
+			}
 			auto result = Api::GlobalMediaResult();
 			result.fullCount = page.total;
 			result.messageIds.reserve(page.ids.size());
-			const auto owner = &session->data();
+			const auto owner = &strong->data();
 			for (const auto &fullId : page.ids) {
 				const auto item = owner->message(fullId);
 				if (!item) {

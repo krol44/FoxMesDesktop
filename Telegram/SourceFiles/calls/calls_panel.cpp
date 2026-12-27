@@ -333,6 +333,7 @@ void Panel::initWindow() {
 			|| (_rateCall && _rateCall->geometry().contains(widgetPoint))
 			|| (_rateClose && _rateClose->geometry().contains(widgetPoint))
 			|| (!_outgoingPreviewInBody
+				&& _outgoingVideoBubble
 				&& _outgoingVideoBubble->geometry().contains(widgetPoint));
 		if (inControls) {
 			return Flag::None | Flag(0);
@@ -702,15 +703,18 @@ void Panel::reinitWithCall(Call *call) {
 		? &st::callBodyWithPreview
 		: &st::callBodyLayout;
 	_call = call;
-	const auto guard = gsl::finally([&] {
-		updateControlsShown();
-	});
 	if (!_call) {
+		_outgoingPreviewInBody = false;
+		_bodySt = &st::callBodyLayout;
+		_controlsShownAnimation.stop();
 		_fingerprint = nullptr;
 		_incoming = nullptr;
 		_outgoingVideoBubble = nullptr;
 		return;
 	}
+	const auto guard = gsl::finally([&] {
+		updateControlsShown();
+	});
 
 	_user = _call->user();
 
@@ -1094,8 +1098,8 @@ void Panel::closeBeforeDestroy(bool windowIsReused) {
 	if (!windowIsReused) {
 		window()->close();
 	}
-	reinitWithCall(nullptr);
 	_lifetime.destroy();
+	reinitWithCall(nullptr);
 }
 
 rpl::lifetime &Panel::lifetime() {
@@ -1185,7 +1189,9 @@ void Panel::showDevicesMenu(
 }
 
 void Panel::refreshOutgoingPreviewInBody(State state) {
-	const auto inBody = (state != State::Established && state != State::Reconnecting)
+	const auto inBody = (state != State::Established
+		&& state != State::Reconnecting
+		&& state != State::MigrationHangingUp)
 		&& (_call->videoOutgoing()->state() != Webrtc::VideoState::Inactive)
 		&& !_call->videoOutgoing()->frameSize().isEmpty();
 	if (_outgoingPreviewInBody == inBody) {
@@ -1363,7 +1369,7 @@ QRect Panel::incomingFrameGeometry() const {
 }
 
 QRect Panel::outgoingFrameGeometry() const {
-	return _outgoingVideoBubble->geometry();
+	return _outgoingVideoBubble ? _outgoingVideoBubble->geometry() : QRect();
 }
 
 void Panel::requestControlsHidden(bool hidden) {
@@ -1420,9 +1426,11 @@ void Panel::updateControlsGeometry() {
 		const auto minRight = (controlsGeometry.center().x() >= halfWidth)
 			? (controlsWidth + st::callFingerprintTop)
 			: 0;
-		_incoming->setControlsAlignment(minLeft
-			? style::al_left
-			: style::al_right);
+		if (_incoming) {
+			_incoming->setControlsAlignment(minLeft
+				? style::al_left
+				: style::al_right);
+		}
 #else // !Q_OS_MACOS
 		const auto minLeft = 0;
 		const auto minRight = 0;
@@ -1541,7 +1549,7 @@ void Panel::updateControlsGeometry() {
 		_remoteLowBattery->entity()->setOpacity(shown);
 	}
 
-	if (_outgoingPreviewInBody) {
+	if (_outgoingPreviewInBody && _outgoingVideoBubble) {
 		_outgoingVideoBubble->updateGeometry(
 			VideoBubble::DragMode::None,
 			QRect(
@@ -1750,7 +1758,7 @@ void Panel::paint(QRect clip) {
 	auto p = QPainter(widget());
 
 	auto region = QRegion(clip);
-	if (!_incoming->widget()->isHidden()) {
+	if (_incoming && !_incoming->widget()->isHidden()) {
 		region = region.subtracted(QRegion(_incoming->widget()->geometry()));
 	}
 
@@ -1780,7 +1788,7 @@ void Panel::paint(QRect clip) {
 			color);
 	}
 
-	if (_incoming && _incoming->widget()->isHidden()) {
+	if (_call && _incoming && _incoming->widget()->isHidden()) {
 		_call->videoIncoming()->markFrameShown();
 	}
 }

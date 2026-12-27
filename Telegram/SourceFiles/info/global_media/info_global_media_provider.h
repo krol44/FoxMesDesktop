@@ -72,7 +72,8 @@ private:
 
 class Provider final
 	: public Media::ListProvider
-	, private Media::ListSectionDelegate {
+	, private Media::ListSectionDelegate
+	, public base::has_weak_ptr {
 public:
 	using Type = Media::Type;
 	using BaseLayout = Media::BaseLayout;

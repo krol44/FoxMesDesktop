@@ -54,6 +54,7 @@ struct SendOptions {
     qint64 effectId = 0;
 
     int mediaTtlSeconds = 0;
+    bool welcomeTemplate = false;
 
     [[nodiscard]] bool scheduled() const {
         return (deliverAt != 0) || deliverWhenOnline;
@@ -114,6 +115,7 @@ public:
     void profilePhotos(qint64 userId, PhotoId afterId, Callback done);
     void changeProfilePhoto(PhotoId id, bool remove, qint64 revision, Callback done);
     void users(const QString &query, Callback done);
+    void searchCommunities(const QString &query, Callback done);
     void user(qint64 userId, Callback done);
     void setUserBlocked(qint64 userId, bool blocked, Callback done);
     void setUserContact(qint64 userId, QJsonObject fields, Callback done);

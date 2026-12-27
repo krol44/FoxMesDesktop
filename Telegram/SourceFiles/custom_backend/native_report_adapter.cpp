@@ -127,7 +127,7 @@ struct Target {
 	const auto peerId = peerFromChannel(ChannelId(target.discussionPeerChannelId));
 	const auto firstMsgId = MsgId(ids.front().v);
 	if (const auto item = session->data().message(peerId, firstMsgId)) {
-		if (const auto rootId = item->topicRootId(); rootId > 0) {
+		if (const auto rootId = TopicChannels::RootOf(item); rootId > 0) {
 			return qint64(rootId.bare);
 		}
 	}

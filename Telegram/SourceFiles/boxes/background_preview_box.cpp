@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_document_media.h"
 #include "data/data_document_resolver.h"
 #include "data/data_file_origin.h"
+#include "data/data_channel.h"
 #include "data/data_peer_values.h"
 #include "data/data_premium_limits.h"
 #include "data/data_session.h"
@@ -735,6 +736,10 @@ void BackgroundPreviewBox::applyForPeer() {
 	}
 
 	if (forChannel()) {
+		if (CustomBackend::Enabled()) {
+			applyForPeer(_forPeer->asChannel()->amCreator());
+			return;
+		}
 		checkLevelForChannel();
 		return;
 	} else if (_fromMessageId

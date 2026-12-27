@@ -289,11 +289,14 @@ bool PeerListGlobalSearchController::searchInCache() {
 
 void PeerListGlobalSearchController::searchOnServer() {
 	if (CustomBackend::Enabled()) {
+		const auto guard = base::make_weak(this);
 		_requestId = CustomBackend::Search::SearchPeersFound(
 			_session,
 			_query,
 			[=](MTPcontacts_Found result, mtpRequestId requestId) {
-				searchDone(result, requestId);
+				if (guard) {
+					searchDone(result, requestId);
+				}
 			});
 		_queries.emplace(_requestId, _query);
 		return;

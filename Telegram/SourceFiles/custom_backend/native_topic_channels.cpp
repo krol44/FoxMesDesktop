@@ -749,7 +749,7 @@ struct Thread {
 	};
 }
 
-[[nodiscard]] MsgId RootOf(not_null<HistoryItem*> item) {
+[[nodiscard]] MsgId RootOfItem(not_null<HistoryItem*> item) {
 	if (const auto top = item->replyToTop()) {
 		return top;
 	} else if (const auto parent = item->replyToId()) {
@@ -780,7 +780,7 @@ HistoryItem *ApplyComment(
 		MsgId rootId) {
 	const auto root = rootId ? rootId : [&] {
 		const auto parent = history->owner().message(history->peer, replyTo);
-		return parent ? RootOf(parent) : replyTo;
+		return parent ? RootOfItem(parent) : replyTo;
 	}();
 	return ThreadOf(history, root);
 }
@@ -815,7 +815,7 @@ void PostComment(
 		const Thread &thread,
 		MsgId replyTo,
 		QJsonObject body,
-		Fn<void(QString error, int status)> done) {
+		Fn<void(PostedComment)> done) {
 	body.insert("reply_to_id", replyTo.bare ? replyTo.bare : thread.rootId);
 	const auto session = &history->session();
 	const auto weak = base::make_weak(session);
@@ -833,17 +833,29 @@ void PostComment(
 				const auto code = doc.object().value("code").toString();
 				LOG(("FoxMes TopicChannels: comment failed, status %1, %2"
 					).arg(status).arg(error));
-				done(code.isEmpty() ? error : code, status);
+				done(PostedComment{
+					.error = code.isEmpty() ? error : code,
+					.status = status,
+					.channelId = thread.channelId,
+					.postId = thread.postId,
+					.rootId = thread.rootId,
+				});
 				return;
 			}
 			const auto took = crl::now() - requested;
 			if (took >= kSlowComment) {
 				LOG(("FoxMes TopicChannels: comment took %1 ms").arg(took));
 			}
-			if (!ApplyComment(bridge, history, thread, doc.object(), NewMessageType::Unread)) {
-				LOG(("FoxMes TopicChannels: the sent comment was not applied"));
-			}
-			done(QString(), status);
+			const auto payload = doc.object();
+			const auto commentId = Number(payload.value("message").toObject(), "id");
+			done(PostedComment{
+				.status = status,
+				.channelId = thread.channelId,
+				.postId = thread.postId,
+				.rootId = thread.rootId,
+				.commentId = commentId,
+				.payload = payload,
+			});
 		});
 }
 
@@ -1003,7 +1015,7 @@ void PostThreadComment(
 		MsgId rootId,
 		QJsonObject body,
 		const QString &operationId,
-		Fn<void(QString error, int status)> done) {
+		Fn<void(PostedComment)> done) {
 	const auto thread = ThreadOfReply(history, replyTo, rootId);
 	if (!thread) {
 		LOG(("FoxMes TopicChannels: no thread for a comment in %1, "
@@ -1013,13 +1025,167 @@ void PostThreadComment(
 			).arg(rootId.bare
 			).arg(thread.rootId
 			).arg(thread.postId));
-		done(u"MSG_ID_INVALID"_q, 400);
+		done(PostedComment{ .error = u"MSG_ID_INVALID"_q, .status = 400 });
 		return;
 	}
 	if (!operationId.isEmpty()) {
 		body.insert("operation_id", operationId);
 	}
 	PostComment(bridge, history, thread, replyTo, std::move(body), std::move(done));
+}
+
+void ApplyPostedComment(
+		not_null<NativeBridge*> bridge,
+		not_null<History*> history,
+		const PostedComment &posted) {
+	const auto thread = Thread{
+		.channelId = posted.channelId,
+		.rootId = posted.rootId,
+		.postId = posted.postId,
+	};
+	if (!ApplyComment(bridge, history, thread, posted.payload, NewMessageType::Unread)) {
+		LOG(("FoxMes TopicChannels: the sent comment was not applied"));
+	}
+}
+
+void DeletePostedComment(
+		not_null<NativeBridge*> bridge,
+		not_null<History*> history,
+		const PostedComment &posted) {
+	if (posted.channelId <= 0 || posted.postId <= 0 || posted.commentId <= 0) {
+		return;
+	}
+	const auto session = &history->session();
+	const auto weak = base::make_weak(session);
+	const auto peerId = history->peer->id;
+	const auto thread = Thread{
+		.channelId = posted.channelId,
+		.rootId = posted.rootId,
+		.postId = posted.postId,
+	};
+	ClientFor(session).communityRequest(
+		"DELETE",
+		PostPath(
+			posted.channelId,
+			posted.postId,
+			u"/comments/%1"_q.arg(posted.commentId)),
+		{},
+		[weak, peerId, thread, posted](QJsonDocument doc, QString error, int status) {
+			const auto strong = weak.get();
+			const auto bridge = strong ? BridgeFor(strong) : nullptr;
+			const auto history = strong ? strong->data().historyLoaded(peerId) : nullptr;
+			if (!bridge) {
+				return;
+			}
+			if (!error.isEmpty()) {
+				const auto code = doc.object().value("code").toString();
+				LOG(("FoxMes TopicChannels: cancel-delete comment failed, status %1, %2"
+					).arg(status).arg(error));
+				if (const auto controller = strong->tryResolveWindow()) {
+					controller->showToast(code.isEmpty() ? error : code);
+				}
+				if (history && !posted.payload.isEmpty()) {
+					ApplyComment(bridge, history, thread, posted.payload, NewMessageType::Unread);
+					strong->data().sendHistoryChangeNotifications();
+				}
+				return;
+			}
+			if (!history) {
+				return;
+			}
+			const auto obj = doc.object();
+			if (obj.value("deleted").toBool(true)) {
+				if (const auto item = strong->data().message(history->peer, MsgId(int32(posted.commentId)))) {
+					item->destroy();
+					strong->data().sendHistoryChangeNotifications();
+				}
+			} else if (obj.value("message").isObject()) {
+				ApplyComment(bridge, history, thread, obj, NewMessageType::Existing);
+				strong->data().sendHistoryChangeNotifications();
+			}
+		});
+}
+
+MsgId RootOf(not_null<HistoryItem*> item) {
+	return RootOfItem(item);
+}
+
+void DeleteComments(
+		not_null<NativeBridge*> bridge,
+		not_null<History*> history,
+		const std::vector<int32_t> &ids,
+		Fn<void()> done) {
+	const auto session = &history->session();
+	struct Target {
+		Thread thread;
+		qint64 commentId = 0;
+	};
+	auto targets = std::vector<Target>();
+	for (const auto raw : ids) {
+		if (raw <= 0) {
+			continue;
+		}
+		const auto item = session->data().message(history->peer, MsgId(raw));
+		if (!item) {
+			continue;
+		}
+		const auto thread = ThreadOf(history, RootOfItem(item));
+		if (!thread || raw == thread.rootId) {
+			continue;
+		}
+		targets.push_back({ thread, raw });
+	}
+	if (targets.empty()) {
+		if (done) done();
+		return;
+	}
+	const auto remaining = std::make_shared<int>(int(targets.size()));
+	const auto weak = base::make_weak(session);
+	const auto peerId = history->peer->id;
+	const auto finishOne = [remaining, done = std::move(done)] {
+		if (--(*remaining) <= 0 && done) {
+			done();
+		}
+	};
+	for (const auto &target : targets) {
+		ClientFor(session).communityRequest(
+			"DELETE",
+			PostPath(
+				target.thread.channelId,
+				target.thread.postId,
+				u"/comments/%1"_q.arg(target.commentId)),
+			{},
+			[weak, peerId, target, finishOne](QJsonDocument doc, QString error, int status) {
+				const auto strong = weak.get();
+				const auto bridge = strong ? BridgeFor(strong) : nullptr;
+				const auto history = strong ? strong->data().historyLoaded(peerId) : nullptr;
+				if (!bridge || !history) {
+					finishOne();
+					return;
+				}
+				if (!error.isEmpty()) {
+					const auto code = doc.object().value("code").toString();
+					LOG(("FoxMes TopicChannels: delete comment failed, status %1, %2"
+						).arg(status).arg(error));
+					if (const auto controller = strong->tryResolveWindow()) {
+						controller->showToast(code.isEmpty() ? error : code);
+					}
+					finishOne();
+					return;
+				}
+				const auto obj = doc.object();
+				if (obj.value("deleted").toBool(true)) {
+					if (const auto item = strong->data().message(history->peer, MsgId(int32(target.commentId)))) {
+						item->destroy();
+						strong->data().sendHistoryChangeNotifications();
+					}
+				} else if (obj.value("message").isObject()) {
+					ApplyComment(bridge, history, target.thread, obj, NewMessageType::Existing);
+					strong->data().sendHistoryChangeNotifications();
+				}
+				finishOne();
+			});
+	}
 }
 
 void EditComment(
@@ -1179,6 +1345,15 @@ void ApplyCommentEvent(
 		peerFromChannel(ChannelId(DiscussionId(channelId))));
 	auto comment = data;
 	auto message = comment.value("message").toObject();
+	if (data.value("deleted").toBool()) {
+		if (const auto item = session->data().message(
+				history->peer,
+				MsgId(Number(message, "id")))) {
+			item->destroy();
+			session->data().sendHistoryChangeNotifications();
+		}
+		return;
+	}
 	message = KeepOwnReactions(
 		session->data().message(
 			history->peer,

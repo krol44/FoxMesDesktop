@@ -104,9 +104,14 @@ enum class DefaultNotify : uint8_t;
 
 namespace CustomBackend {
 
+namespace TopicChannels {
+struct PostedComment;
+} // namespace TopicChannels
+
 struct ReplyTarget {
 	qint64 messageId = 0;
 	PeerId peer;
+	MsgId topicRootId;
 
 	[[nodiscard]] explicit operator bool() const {
 		return messageId != 0;
@@ -214,8 +219,7 @@ public:
     void finishCommentSend(
         History *history,
         const std::vector<qint64> &localIds,
-        const QString &error,
-        int status);
+        const TopicChannels::PostedComment &posted);
     void sendFiles(
         History *history,
         std::vector<UploadSpec> files,
@@ -365,6 +369,9 @@ public:
 		not_null<History*> history,
 		const QJsonObject &message) const;
 	ChannelData *applyCommunityChat(
+		const QJsonObject &chat,
+		bool member = true);
+	ChannelData *applyCommunitySearchResult(
 		const QJsonObject &chat,
 		bool member = true);
 	void reapplyCommunityChat(qint64 chatId);

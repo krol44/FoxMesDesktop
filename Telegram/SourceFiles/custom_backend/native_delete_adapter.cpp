@@ -5,7 +5,9 @@
 #include "custom_backend/native_runtime.h"
 #include "custom_backend/native_scheduled_adapter.h"
 #include "base/flat_map.h"
+#include "data/components/ephemeral_messages.h"
 #include "data/components/scheduled_messages.h"
+#include "data/components/welcome_messages.h"
 #include "data/data_session.h"
 #include "data/data_peer.h"
 #include "history/history.h"
@@ -189,6 +191,19 @@ void DeleteSelectedMessages(
                     session->scheduledMessages().lookupId(item)));
             }
             local.push_back(item);
+            continue;
+        }
+        if (item->isWelcomeTemplate()) {
+            auto &welcome = session->welcomeMessages();
+            if (item->isSending() || item->hasFailed()) {
+                welcome.removeSending(item);
+            } else {
+                welcome.deleteTemplate(item);
+            }
+            continue;
+        }
+        if (item->isEphemeral()) {
+            session->ephemeralMessages().deleteMessage(item);
             continue;
         }
         if (!item->isRegular() || item->id.bare <= 0) {

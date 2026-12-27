@@ -3295,6 +3295,9 @@ void ActionsFiller::fill() {
 	} else if (const auto channel = _peer->asChannel()) {
 		if (!channel->isMegagroup()) {
 			fillChannelActions(channel);
+		} else if (CustomBackend::Enabled() && !channel->amCreator()) {
+			startBlock();
+			addReportAction();
 		}
 	}
 }

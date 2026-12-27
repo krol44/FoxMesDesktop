@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "custom_backend/native_runtime.h"
 #include "data/data_msg_id.h"
 #include "data/data_session.h"
+#include "data/data_channel.h"
 #include "data/data_user.h"
 #include "history/history.h"
 #include "main/main_session.h"
@@ -56,16 +57,44 @@ void SearchPeers(
 		not_null<Main::Session*> session,
 		const QString &query,
 		Fn<void(Api::PeerSearchResult)> done) {
-	ClientFor(session).users(query, [=](QJsonDocument doc, QString error, int) {
-		auto parsed = Api::PeerSearchResult();
-		if (error.isEmpty() && doc.isArray()) {
+	struct Shared {
+		int remaining = 2;
+		std::vector<not_null<PeerData*>> users;
+		std::vector<not_null<PeerData*>> myCommunities;
+		std::vector<not_null<PeerData*>> publicCommunities;
+		Fn<void(Api::PeerSearchResult)> done;
+	};
+	const auto state = std::make_shared<Shared>(Shared{ .done = std::move(done) });
+	const auto weak = base::make_weak(session);
+	const auto finishOne = [weak, state, query] {
+		if (--state->remaining > 0) {
+			return;
+		}
+		if (!weak) {
+			return;
+		}
+		auto parsed = Api::PeerSearchResult{ .query = query };
+		parsed.my = std::move(state->myCommunities);
+		parsed.peers.reserve(state->users.size() + state->publicCommunities.size());
+		for (const auto &peer : state->publicCommunities) {
+			parsed.peers.push_back(peer);
+		}
+		for (const auto &peer : state->users) {
+			parsed.peers.push_back(peer);
+		}
+		if (state->done) {
+			state->done(std::move(parsed));
+		}
+	};
+	ClientFor(session).users(query, [weak, state, finishOne](QJsonDocument doc, QString error, int) {
+		if (const auto strong = weak.get(); strong && error.isEmpty() && doc.isArray()) {
 			for (const auto &entry : doc.array()) {
 				if (!entry.isObject()) continue;
 				const auto object = entry.toObject();
 				const auto id = object.value("id").toVariant().toLongLong();
 				if (id <= 0) continue;
-				const auto user = session->data().user(UserId(id));
-				if (const auto bridge = BridgeFor(session)) {
+				const auto user = strong->data().user(UserId(id));
+				if (const auto bridge = BridgeFor(strong)) {
 					bridge->ensureUser(object, false);
 				} else {
 					user->setName(
@@ -77,10 +106,30 @@ void SearchPeers(
 						user->setLoadedStatus(PeerData::LoadedStatus::Normal);
 					}
 				}
-				parsed.peers.push_back(user);
+				state->users.push_back(user);
 			}
 		}
-		done(std::move(parsed));
+		finishOne();
+	});
+	ClientFor(session).searchCommunities(query, [weak, state, finishOne](QJsonDocument doc, QString error, int) {
+		if (const auto strong = weak.get(); strong && error.isEmpty() && doc.isObject()) {
+			const auto bridge = BridgeFor(strong);
+			for (const auto &entry : doc.object().value("items").toArray()) {
+				if (!entry.isObject()) continue;
+				const auto item = entry.toObject();
+				const auto chat = item.value("chat").toObject();
+				const auto member = item.value("member").toBool();
+				if (chat.isEmpty() || !bridge) continue;
+				if (const auto channel = bridge->applyCommunitySearchResult(chat, member)) {
+					if (member) {
+						state->myCommunities.push_back(channel);
+					} else {
+						state->publicCommunities.push_back(channel);
+					}
+				}
+			}
+		}
+		finishOne();
 	});
 }
 
@@ -91,13 +140,18 @@ mtpRequestId SearchPeersFound(
 	const auto marker = NextRequestMarker();
 	SearchPeers(session, query, [marker, done = std::move(done)](
 			Api::PeerSearchResult parsed) {
+		auto myResults = QVector<MTPPeer>();
+		myResults.reserve(parsed.my.size());
+		for (const auto &peer : parsed.my) {
+			myResults.push_back(peerToMTP(peer->id));
+		}
 		auto results = QVector<MTPPeer>();
 		results.reserve(parsed.peers.size());
 		for (const auto &peer : parsed.peers) {
 			results.push_back(peerToMTP(peer->id));
 		}
 		done(MTP_contacts_found(
-			MTP_vector<MTPPeer>(),
+			MTP_vector<MTPPeer>(std::move(myResults)),
 			MTP_vector<MTPPeer>(std::move(results)),
 			MTP_vector<MTPChat>(),
 			MTP_vector<MTPUser>()),
@@ -113,9 +167,13 @@ mtpRequestId SearchInChats(
 		qint64 before,
 		Fn<void(MTPmessages_Messages, mtpRequestId)> done) {
 	const auto marker = NextRequestMarker();
+	const auto weak = base::make_weak(session);
 	const auto bridge = BridgeFor(session);
-	const auto reportEmpty = [done, marker] {
-		crl::on_main([done, marker] {
+	const auto reportEmpty = [weak, done, marker] {
+		crl::on_main([weak, done, marker] {
+			if (!weak) {
+				return;
+			}
 			done(MTP_messages_messages(
 				MTP_vector<MTPMessage>(),
 				MTP_vector<MTPForumTopic>(),
@@ -134,9 +192,13 @@ mtpRequestId SearchInChats(
 		return marker;
 	}
 	bridge->searchAllChats(query, history, before, kSearchPerPage, [
+		weak,
 		marker,
 		done = std::move(done)
 	](NativeBridge::SearchPage page) {
+		if (!weak) {
+			return;
+		}
 		if (page.messages.isEmpty()) {
 			done(MTP_messages_messages(
 				MTP_vector<MTPMessage>(),

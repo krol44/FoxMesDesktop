@@ -95,6 +95,7 @@ void PinBox(
 			state->pinForPeer = base::make_weak(object.data());
 			return object;
 		} else if (!pinningOld
+			&& !CustomBackend::Enabled()
 			&& (peer->isChat() || peer->isMegagroup())
 			&& !peer->isMonoforum()) {
 			auto object = object_ptr<Ui::Checkbox>(

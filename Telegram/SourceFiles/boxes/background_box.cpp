@@ -189,7 +189,7 @@ void BackgroundBox::prepare() {
 		st::infoIconMediaPhoto,
 		st::infoSharedMediaButtonIconPosition);
 
-	if (forChannel() && _forPeer->wallPaper()) {
+	if (_forPeer && _forPeer->isChannel() && _forPeer->wallPaper()) {
 		const auto remove = container->add(object_ptr<Ui::SettingsButton>(
 			container,
 			tr::lng_settings_bg_remove(),
@@ -376,7 +376,7 @@ void BackgroundBox::resetForPeer() {
 }
 
 bool BackgroundBox::forChannel() const {
-	return _forPeer && _forPeer->isChannel();
+	return _forPeer && _forPeer->isChannel() && !CustomBackend::Enabled();
 }
 
 void BackgroundBox::removePaper(const Data::WallPaper &paper) {
@@ -725,7 +725,7 @@ void BackgroundBox::Inner::validatePaperThumbnail(
 }
 
 bool BackgroundBox::Inner::forChannel() const {
-	return _forPeer && _forPeer->isChannel();
+	return _forPeer && _forPeer->isChannel() && !CustomBackend::Enabled();
 }
 
 void BackgroundBox::Inner::paintPaper(

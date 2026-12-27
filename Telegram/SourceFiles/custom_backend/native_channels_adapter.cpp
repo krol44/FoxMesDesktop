@@ -202,8 +202,7 @@ void GetFullChannel(const Context &context, Reader &reader) {
 		}
 		auto chat = doc.object();
 		if (error.isEmpty()) {
-			const auto member = !TopicChannels::IsTopicChannel(chat)
-				|| bridge->hasChat(peerFromChannel(ChannelId(chatId)));
+			const auto member = bridge->hasChat(peerFromChannel(ChannelId(chatId)));
 			bridge->applyCommunityChat(chat, member);
 		} else {
 			chat = bridge->communityChat(chatId);
@@ -229,8 +228,7 @@ void GetChannels(const Context &context, Reader &reader) {
 		const auto chatId = ChatId(input);
 		const auto chat = bridge->communityChat(chatId);
 		if (!chat.isEmpty()) {
-			const auto member = !TopicChannels::IsTopicChannel(chat)
-				|| bridge->hasChat(peerFromChannel(ChannelId(chatId)));
+			const auto member = bridge->hasChat(peerFromChannel(ChannelId(chatId)));
 			chats.push_back(Community::Channel(chat, context.me, member));
 			Reapply(context, chatId);
 		}
@@ -550,7 +548,7 @@ void EditBanned(const Context &context, Reader &reader) {
 	}
 	const auto answer = context.answer;
 	if (!rights.data().is_view_messages()) {
-		answer.done(Updates());
+		answer.fail(u"RIGHT_FORBIDDEN"_q);
 		return;
 	}
 	auto query = QUrlQuery();
@@ -677,20 +675,7 @@ void ExportChatInvite(const Context &context, Reader &reader) {
 		context.answer.fail(u"PEER_ID_INVALID"_q);
 		return;
 	}
-	using Flag = MTPDchatInviteExported::Flag;
-	context.answer.done(MTP_chatInviteExported(
-		MTP_flags(Flag::f_permanent),
-		MTP_string(u"https://foxtail.ing/+%1"_q.arg(chatId)),
-		MTP_long(context.me),
-		MTP_int(base::unixtime::now()),
-		MTPint(),
-		MTPint(),
-		MTPint(),
-		MTPint(),
-		MTPint(),
-		MTPint(),
-		MTPstring(),
-		MTPStarsSubscriptionPricing()));
+	context.answer.fail(u"CHAT_ADMIN_REQUIRED"_q);
 }
 
 void NoInvites(const Context &context, Reader &) {
