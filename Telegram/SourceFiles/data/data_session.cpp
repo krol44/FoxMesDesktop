@@ -23,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/mime_type.h" // Core::IsMimeSticker
+#include "custom_backend/native_runtime.h"
 #include "data/business/data_business_chatbots.h"
 #include "data/business/data_business_info.h"
 #include "data/business/data_shortcut_messages.h"
@@ -3326,11 +3327,21 @@ void Session::checkTTLs() {
 	_ttlCheckTimer.cancel();
 	const auto now = base::unixtime::now();
 	auto expired = std::vector<not_null<HistoryItem*>>();
+	auto pinned = std::vector<not_null<HistoryItem*>>();
 	for (const auto &[when, items] : _ttlMessages) {
 		if (when > now) {
 			break;
 		}
-		expired.insert(expired.end(), items.begin(), items.end());
+		for (const auto &item : items) {
+			if (CustomBackend::Enabled() && item->isPinned()) {
+				pinned.push_back(item);
+			} else {
+				expired.push_back(item);
+			}
+		}
+	}
+	for (const auto &item : pinned) {
+		item->applyTTL(0);
 	}
 	if (!expired.empty()) {
 		notifyItemsAboutToBeDestroyed(expired);

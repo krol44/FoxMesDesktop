@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include "base/flat_set.h"
 
@@ -53,11 +54,15 @@ inline constexpr bool HideGroupExtras = true;
 [[nodiscard]] bool CanCreateGroups(Main::Session *session);
 [[nodiscard]] bool CanCreateChannels(Main::Session *session);
 
-inline constexpr auto kAutoDeletePeriod = TimeId(30 * 86400);
-
-[[nodiscard]] TimeId AutoDeletePeriod(not_null<PeerData*> peer);
-[[nodiscard]] QString AutoDeleteBadgeText();
-[[nodiscard]] QString AutoDeleteInfoText();
+[[nodiscard]] bool HistoryTtlSupported(Main::Session *session);
+[[nodiscard]] bool CanDisableAutoDelete(Main::Session *session);
+[[nodiscard]] bool CanEditAutoDelete(not_null<PeerData*> peer);
+[[nodiscard]] TimeId AutoDeletePeriod(
+	not_null<PeerData*> peer,
+	const QJsonObject &chat);
+[[nodiscard]] QString FormatAutoDeleteTTL(TimeId ttl);
+[[nodiscard]] QString AutoDeleteBadgeText(TimeId ttl);
+[[nodiscard]] std::vector<TimeId> AutoDeletePickerValues();
 [[nodiscard]] QString BaseUrl();
 [[nodiscard]] bool DevInsecureTls();
 

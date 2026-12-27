@@ -1605,6 +1605,19 @@ void ApiClient::setChatTheme(
     }), std::move(done));
 }
 
+void ApiClient::setChatHistoryTTL(
+        qint64 chatId,
+        int ttlPeriod,
+        const QString &operationId,
+        Callback done) {
+    jsonRequest("PUT", QString("/chats/%1/ttl").arg(chatId), QJsonDocument(QJsonObject{
+        {"ttl_period", ttlPeriod},
+        {"operation_id", operationId.isEmpty()
+            ? QUuid::createUuid().toString(QUuid::WithoutBraces)
+            : operationId},
+    }), std::move(done));
+}
+
 void ApiClient::stickerFavorites(Callback done) {
     jsonRequest("GET", "/stickers/favorites", {}, std::move(done));
 }

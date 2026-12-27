@@ -4,8 +4,8 @@ import json
 from pathlib import Path
 import sys
 
-VERSION = "1.14.4"
-VERSION_CODE = 1014004
+VERSION = "1.14.5"
+VERSION_CODE = 1014005
 RELEASE_URL = (
     "https://github.com/krol44/FoxMesDesktop/releases/download/v" + VERSION
 )

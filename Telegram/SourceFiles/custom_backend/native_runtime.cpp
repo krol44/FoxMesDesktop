@@ -15,6 +15,8 @@
 #include "custom_backend/native_bridge.h"
 #include "custom_backend/native_contacts_adapter.h"
 #include "custom_backend/token_store.h"
+#include "data/data_channel.h"
+#include "data/data_chat.h"
 #include "data/data_peer.h"
 #include "data/data_user.h"
 #include "lang/lang_keys.h"
@@ -34,6 +36,7 @@
 #include <rpl/rpl.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <memory>
 #include <unordered_map>
@@ -170,21 +173,146 @@ bool Enabled() {
     return true;
 }
 
-TimeId AutoDeletePeriod(not_null<PeerData*> peer) {
-    return (peer->isSelf() || TopicChannels::IsTopicChannelPeer(peer))
-        ? TimeId(0)
-        : kAutoDeletePeriod;
+bool HistoryTtlSupported(Main::Session *session) {
+    const auto bridge = session ? BridgeFor(session) : nullptr;
+    return bridge && bridge->historyTtlSupported();
 }
 
-QString AutoDeleteBadgeText() {
-    return tr::lng_days_tiny(tr::now, lt_count, kAutoDeletePeriod / 86400);
+bool CanDisableAutoDelete(Main::Session *session) {
+    const auto bridge = session ? BridgeFor(session) : nullptr;
+    return bridge && bridge->canDisableAutoDelete();
 }
 
-QString AutoDeleteInfoText() {
-    return tr::lng_ttl_about_tooltip(
-        tr::now,
-        lt_duration,
-        tr::lng_days(tr::now, lt_count, kAutoDeletePeriod / 86400));
+bool CanEditAutoDelete(not_null<PeerData*> peer) {
+    if (!HistoryTtlSupported(&peer->session())
+        || peer->isSelf()
+        || TopicChannels::IsTopicChannelPeer(peer)) {
+        return false;
+    }
+    if (const auto user = peer->asUser()) {
+        return !user->isInaccessible()
+            && !user->isNotificationsUser()
+            && !user->isVerifyCodes()
+            && !user->isServiceUser();
+    }
+    if (const auto channel = peer->asChannel()) {
+        return (channel->amCreator() || channel->canEditInformation())
+            && channel->amIn();
+    }
+    if (const auto chat = peer->asChat()) {
+        return (chat->amCreator() || chat->canEditInformation())
+            && chat->amIn();
+    }
+    return false;
+}
+
+TimeId AutoDeletePeriod(
+        not_null<PeerData*> peer,
+        const QJsonObject &chat) {
+    if (peer->isSelf()
+        || TopicChannels::IsTopicChannel(chat)
+        || TopicChannels::IsDiscussion(chat)
+        || TopicChannels::IsTopicChannelPeer(peer)) {
+        return TimeId(0);
+    }
+    if (chat.contains(u"ttl_period"_q)) {
+        return TimeId(std::max(0, chat.value("ttl_period").toInt()));
+    }
+    return peer->messagesTTL();
+}
+
+QString FormatAutoDeleteTTL(TimeId ttl) {
+    if (ttl <= 0) {
+        return QString();
+    } else if (ttl < 60) {
+        return tr::lng_seconds(tr::now, lt_count, int(ttl));
+    } else if (ttl < 3600) {
+        return tr::lng_minutes(tr::now, lt_count, int(ttl / 60));
+    } else if (ttl < 86400) {
+        return tr::lng_hours(tr::now, lt_count, int(ttl / 3600));
+    } else if (ttl < 86400 * 7) {
+        return tr::lng_days(tr::now, lt_count, int(ttl / 86400));
+    } else if (ttl == 86400 * 30) {
+        return tr::lng_days(tr::now, lt_count, 30);
+    } else if (ttl < 86400 * 31) {
+        const auto days = int(ttl / 86400);
+        if ((days % 7) == 0) {
+            return tr::lng_weeks(tr::now, lt_count, days / 7);
+        }
+        return tr::lng_days(tr::now, lt_count, days);
+    } else if (ttl <= (86400 * 31) * 11) {
+        const auto months = std::max(
+            1,
+            int(std::round(ttl / (86400.0 * 30.5))));
+        return tr::lng_months(tr::now, lt_count, months);
+    } else {
+        const auto years = std::max(
+            1,
+            int(std::round(ttl / (86400.0 * 365.0))));
+        return tr::lng_years(tr::now, lt_count, years);
+    }
+}
+
+QString AutoDeleteBadgeText(TimeId ttl) {
+    if (ttl <= 0) {
+        return QString();
+    } else if (ttl < 60) {
+        return QString::number(ttl) + u"s"_q;
+    } else if (ttl < 3600) {
+        return tr::lng_minutes_tiny(tr::now, lt_count, int(ttl / 60));
+    } else if (ttl < 86400) {
+        return tr::lng_hours_badge(tr::now, lt_count, int(ttl / 3600));
+    } else if (ttl < 86400 * 7) {
+        return tr::lng_days_badge(tr::now, lt_count, int(ttl / 86400));
+    } else if (ttl == 86400 * 30) {
+        return tr::lng_days_badge(tr::now, lt_count, 30);
+    } else if (ttl < 86400 * 31) {
+        const auto days = int(ttl / 86400);
+        if ((days % 7) == 0) {
+            return tr::lng_weeks_badge(tr::now, lt_count, days / 7);
+        }
+        return tr::lng_days_badge(tr::now, lt_count, days);
+    } else if (ttl <= (86400 * 31) * 11) {
+        const auto months = std::max(
+            1,
+            int(std::round(ttl / (86400.0 * 30.5))));
+        return QString::number(months) + u"M"_q;
+    } else if (ttl <= 86400 * 366) {
+        const auto years = std::max(
+            1,
+            int(std::round(ttl / (86400.0 * 365.0))));
+        return tr::lng_years_badge(tr::now, lt_count, years);
+    }
+    return QString();
+}
+
+std::vector<TimeId> AutoDeletePickerValues() {
+    return {
+        60,
+        300,
+        900,
+        1800,
+        3600,
+        10800,
+        21600,
+        43200,
+        86400 * 1,
+        86400 * 2,
+        86400 * 3,
+        86400 * 4,
+        86400 * 5,
+        86400 * 6,
+        86400 * 7 * 1,
+        86400 * 7 * 2,
+        86400 * 7 * 3,
+        86400 * 30,
+        86400 * 31 * 2,
+        86400 * 31 * 3,
+        86400 * 31 * 4,
+        86400 * 31 * 5,
+        86400 * 31 * 6,
+        86400 * 365,
+    };
 }
 
 QString BaseUrl() {
@@ -321,6 +449,7 @@ void RememberUser(Main::Session *session, const QJsonObject &user) {
     if (!incoming.contains(u"event_seq"_q)) {
         for (const auto &key : { u"capabilities"_q, u"prompts"_q,
                 u"can_create_group"_q, u"can_create_channel"_q,
+                u"can_disable_auto_delete"_q,
                 u"group_members_max"_q, u"channel_members_max"_q }) {
             if (!incoming.contains(key) && context.user.contains(key)) incoming.insert(key, context.user.value(key));
         }
@@ -330,6 +459,7 @@ void RememberUser(Main::Session *session, const QJsonObject &user) {
         if (!incoming.contains(u"event_seq"_q)) {
             for (const auto &key : { u"capabilities"_q, u"prompts"_q,
                     u"can_create_group"_q, u"can_create_channel"_q,
+                    u"can_disable_auto_delete"_q,
                     u"group_members_max"_q, u"channel_members_max"_q }) {
                 if (!incoming.contains(key) && context.user.contains(key)) {
                     incoming.insert(key, context.user.value(key));

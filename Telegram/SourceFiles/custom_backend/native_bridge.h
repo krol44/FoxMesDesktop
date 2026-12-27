@@ -342,6 +342,17 @@ public:
 	[[nodiscard]] bool ephemeralMediaSupported() const {
 		return _ephemeralMediaSupported;
 	}
+	[[nodiscard]] bool historyTtlSupported() const {
+		return _historyTtlSupported;
+	}
+	[[nodiscard]] bool canDisableAutoDelete() const {
+		return _canDisableAutoDelete;
+	}
+	void applyChatHistoryTtlResult(
+		qint64 chatId,
+		not_null<PeerData*> peer,
+		TimeId ttlPeriod,
+		const QJsonObject &message);
 	void trackWindow(Window::SessionController *controller);
 	void requestMessageData(
 		PeerData *peer,
@@ -512,6 +523,7 @@ private:
         bool soundNone);
     void loadDefaultNotifySettings();
     void refreshSelf();
+    void applySelfCapabilities(const QJsonObject &user);
     void offerTopicChannels();
     void startLiveUpdates();
     void applyDefaultNotifySettingsPayload(const QJsonObject &settings);
@@ -694,6 +706,7 @@ private:
 	QTimer _deliveredTimer;
 	QTimer _pinnedOrderTimer;
 	std::unordered_map<MessageKey, qint64, MessageKeyHash> _messageRevisions;
+	std::unordered_map<MessageKey, TimeId, MessageKeyHash> _pendingMessageTtl;
 	struct AppliedReadState {
 		qint64 readThroughId = 0;
 		qint64 stateRevision = 0;
@@ -746,6 +759,8 @@ private:
 	bool _reactionsRefreshScheduled = false;
 	bool _reactionUsageRefreshScheduled = false;
 	bool _ephemeralMediaSupported = false;
+	bool _historyTtlSupported = false;
+	bool _canDisableAutoDelete = false;
 	rpl::variable<bool> _canCreateGroups = false;
 	rpl::variable<bool> _canCreateChannels = false;
 	bool _topicChannelsPrompt = false;

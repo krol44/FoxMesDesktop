@@ -1804,9 +1804,6 @@ void Filler::addToggleNoForwards() {
 }
 
 void Filler::addTTLSubmenu(bool addSeparator) {
-	if (CustomBackend::DisableWhile) {
-		return;
-	}
 	if (_thread->asTopic() || !_peer || _peer->isMonoforum()) {
 		return; // #TODO later forum
 	}
@@ -1818,7 +1815,9 @@ void Filler::addTTLSubmenu(bool addSeparator) {
 	}
 	const auto text = tr::lng_manage_messages_ttl_menu(tr::now)
 		+ (_peer->messagesTTL()
-			? ('\t' + Ui::FormatTTLTiny(_peer->messagesTTL()))
+			? ('\t' + (CustomBackend::Enabled()
+				? CustomBackend::AutoDeleteBadgeText(_peer->messagesTTL())
+				: Ui::FormatTTLTiny(_peer->messagesTTL())))
 			: QString());
 	_addAction(text, [=] { validator.showBox(); }, validator.icon());
 	if (addSeparator) {

@@ -3576,7 +3576,9 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 						_menu->addAction(Ui::DeleteMessageContextAction(
 							_menu->menu(),
 							callback,
-							item->ttlDestroyAt(),
+							(CustomBackend::Enabled() && item->isPinned())
+								? TimeId(0)
+								: item->ttlDestroyAt(),
 							[=] { _menu = nullptr; }));
 					}
 				}
@@ -3899,7 +3901,9 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 						_menu->addAction(Ui::DeleteMessageContextAction(
 							_menu->menu(),
 							callback,
-							item->ttlDestroyAt(),
+							(CustomBackend::Enabled() && item->isPinned())
+								? TimeId(0)
+								: item->ttlDestroyAt(),
 							[=] { _menu = nullptr; }));
 					}
 				}

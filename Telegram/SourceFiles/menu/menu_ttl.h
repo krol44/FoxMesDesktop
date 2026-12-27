@@ -20,6 +20,8 @@ struct Args {
 	rpl::producer<TextWithEntities> about;
 	Fn<void(TimeId, Fn<void()>)> callback;
 	bool hideDisable = false;
+	std::vector<TimeId> customTtls;
+	Fn<QString(TimeId)> formatTtl;
 };
 
 void TTLBox(not_null<Ui::GenericBox*> box, Args args);

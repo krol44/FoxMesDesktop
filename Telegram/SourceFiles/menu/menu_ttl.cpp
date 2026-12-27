@@ -26,27 +26,31 @@ void TTLBox(not_null<Ui::GenericBox*> box, Args args) {
 			st::boxLabel));
 	}
 
-	const auto ttls = std::vector<TimeId>{
-		(86400 * 1),
-		(86400 * 2),
-		(86400 * 3),
-		(86400 * 4),
-		(86400 * 5),
-		(86400 * 6),
-		(86400 * 7 * 1),
-		(86400 * 7 * 2),
-		(86400 * 7 * 3),
-		(86400 * 31 * 1),
-		(86400 * 31 * 2),
-		(86400 * 31 * 3),
-		(86400 * 31 * 4),
-		(86400 * 31 * 5),
-		(86400 * 31 * 6),
-		(86400 * 365),
-	};
+	const auto ttls = !args.customTtls.empty()
+		? args.customTtls
+		: std::vector<TimeId>{
+			(86400 * 1),
+			(86400 * 2),
+			(86400 * 3),
+			(86400 * 4),
+			(86400 * 5),
+			(86400 * 6),
+			(86400 * 7 * 1),
+			(86400 * 7 * 2),
+			(86400 * 7 * 3),
+			(86400 * 31 * 1),
+			(86400 * 31 * 2),
+			(86400 * 31 * 3),
+			(86400 * 31 * 4),
+			(86400 * 31 * 5),
+			(86400 * 31 * 6),
+			(86400 * 365),
+		};
 	const auto phrases = ranges::views::all(
 		ttls
-	) | ranges::views::transform(Ui::FormatTTL) | ranges::to_vector;
+	) | ranges::views::transform([&](TimeId ttl) {
+		return args.formatTtl ? args.formatTtl(ttl) : Ui::FormatTTL(ttl);
+	}) | ranges::to_vector;
 
 	const auto pickerTtl = TimePickerBox(box, ttls, phrases, args.startTtl);
 

@@ -159,12 +159,13 @@ void MergeProfile(const Context &context, const QJsonObject &profile) {
 	}
 }
 
-[[nodiscard]] TimeId TtlFor(const Context &context, qint64 chatId) {
+[[nodiscard]] TimeId TtlFor(const Context &context, const QJsonObject &chat) {
 	const auto session = context.session.get();
-	if (!session) {
+	const auto chatId = chat.value("id").toVariant().toLongLong();
+	if (!session || chatId <= 0) {
 		return 0;
 	}
-	return AutoDeletePeriod(session->data().channel(ChannelId(chatId)));
+	return AutoDeletePeriod(session->data().channel(ChannelId(chatId)), chat);
 }
 
 [[nodiscard]] MTPmessages_ChatFull FullFor(
@@ -178,7 +179,7 @@ void MergeProfile(const Context &context, const QJsonObject &profile) {
 			TopicChannels::WithDiscussion(chat),
 			context.me,
 			bridge->communityNotifySettings(chatId, chat),
-			TtlFor(context, chatId)),
+			TtlFor(context, chat)),
 		MTP_vector<MTPChat>(),
 		MTP_vector<MTPUser>());
 }

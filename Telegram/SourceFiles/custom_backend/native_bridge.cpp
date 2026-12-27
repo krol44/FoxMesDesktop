@@ -1038,6 +1038,7 @@ NativeBridge::NativeBridge(Main::Session *session)
     const auto me = CurrentUser(_session);
     if (!me.isEmpty()) {
         ensureUser(me, false);
+        applySelfCapabilities(me);
     }
     refreshSelf();
     for (const auto type : {
@@ -1687,6 +1688,30 @@ void NativeBridge::uploadProfilePhoto(QImage &&image, Fn<void()> done, Fn<void()
         }, {}, u"avatar"_q);
 }
 
+void NativeBridge::applySelfCapabilities(const QJsonObject &user) {
+	auto ephemeral = false;
+	auto historyTtl = false;
+	for (const auto &value : user.value("capabilities").toArray()) {
+		const auto cap = value.toString();
+		if (cap == u"ephemeral-media-v1"_q) {
+			ephemeral = true;
+		} else if (cap == u"history-ttl-v1"_q) {
+			historyTtl = true;
+		}
+	}
+	_ephemeralMediaSupported = ephemeral;
+	_historyTtlSupported = historyTtl;
+	_canCreateGroups = user.value("can_create_group").toBool();
+	_canCreateChannels = user.value("can_create_channel").toBool();
+	_canDisableAutoDelete = user.value("can_disable_auto_delete").toBool();
+	_topicChannelsPrompt = false;
+	for (const auto &value : user.value("prompts").toArray()) {
+		if (value.toString() == u"topic-channels"_q) {
+			_topicChannelsPrompt = true;
+		}
+	}
+}
+
 void NativeBridge::refreshSelf() {
 	const auto weak = QPointer<NativeBridge>(this);
 	client().me([weak](QJsonDocument doc, QString error, int) {
@@ -1699,21 +1724,7 @@ void NativeBridge::refreshSelf() {
 		}
 		RememberUser(weak->_session, user);
 		weak->ensureUser(user, false);
-		auto ephemeral = false;
-		for (const auto &value : user.value("capabilities").toArray()) {
-			if (value.toString() == u"ephemeral-media-v1"_q) {
-				ephemeral = true;
-			}
-		}
-		weak->_ephemeralMediaSupported = ephemeral;
-		weak->_canCreateGroups = user.value("can_create_group").toBool();
-		weak->_canCreateChannels = user.value("can_create_channel").toBool();
-		weak->_topicChannelsPrompt = false;
-		for (const auto &value : user.value("prompts").toArray()) {
-			if (value.toString() == u"topic-channels"_q) {
-				weak->_topicChannelsPrompt = true;
-			}
-		}
+		weak->applySelfCapabilities(user);
 		weak->offerTopicChannels();
         Folders::Refresh(weak->_session);
         PeerStatuses::Refresh(weak->_session);
@@ -1844,7 +1855,7 @@ void NativeBridge::scheduleReactionsRefresh() {
                 linked,
                 me,
                 weak->communityNotifySettings(chatId, linked),
-                AutoDeletePeriod(channel));
+                AutoDeletePeriod(channel, linked));
             const auto &data = full.c_channelFull();
             const auto limit = data.vreactions_limit().value_or_empty();
             if (const auto allowed = data.vavailable_reactions()) {
@@ -1970,7 +1981,7 @@ ChannelData *NativeBridge::applyCommunityChat(
         linked,
         me,
         communityNotifySettings(chatId, chat),
-        AutoDeletePeriod(channel));
+        AutoDeletePeriod(channel, linked));
     Data::ApplyChannelUpdate(channel, full.c_channelFull());
     applyCommunityPhoto(
         channel,
@@ -2421,12 +2432,32 @@ MTPMessageAction NativeBridge::communityPhotoAction(
         MTP_int(0)));
 }
 
+void NativeBridge::applyChatHistoryTtlResult(
+        qint64 chatId,
+        not_null<PeerData*> peer,
+        TimeId ttlPeriod,
+        const QJsonObject &message) {
+    if (const auto it = _communityChats.find(chatId); it != _communityChats.end()) {
+        it->second.insert("ttl_period", int(ttlPeriod));
+    }
+    const auto effective = (peer->isSelf() || TopicChannels::IsTopicChannelPeer(peer))
+        ? TimeId(0)
+        : ttlPeriod;
+    peer->setMessagesTTL(effective);
+    if (!message.isEmpty()) {
+        if (const auto history = _session->data().historyLoaded(peer->id)) {
+            applyMessage(history, message, false, NewMessageType::Unread);
+        }
+    }
+    _session->data().sendHistoryChangeNotifications();
+}
+
 void NativeBridge::applyChatConfig(PeerData *peer, const QJsonObject &chat) {
     if (!peer) {
         return;
     }
     EnsureBarSettingsKnown(peer);
-    peer->setMessagesTTL(AutoDeletePeriod(peer));
+    peer->setMessagesTTL(AutoDeletePeriod(peer, chat));
     const auto chatId = chat.value("id").toVariant().toLongLong();
     const auto permissions = chat.value("permissions").toObject();
     const auto canSend = permissions.value("can_send").toBool(true);
@@ -3246,6 +3277,18 @@ std::optional<NativeBridge::PreparedMessage> NativeBridge::prepareMessage(
     if (effectId > 0) {
         mtpFlags |= Flag::f_effect;
     }
+    const auto pinnedIt = _pinnedIds.find(chatId);
+    const auto isPinned = (pinnedIt != _pinnedIds.end())
+        && std::binary_search(
+            pinnedIt->second.begin(),
+            pinnedIt->second.end(),
+            messageId);
+    const auto ttlPeriod = (!reminder && ephemeral.isEmpty() && !isPinned)
+        ? std::max(0, message.value("ttl_period").toInt())
+        : 0;
+    if (ttlPeriod > 0) {
+        mtpFlags |= Flag::f_ttl_period;
+    }
     auto mtp = MTP_message(
         MTP_flags(mtpFlags),
         MTP_int(int(messageId)),
@@ -3272,7 +3315,7 @@ std::optional<NativeBridge::PreparedMessage> NativeBridge::prepareMessage(
         MTP_long(groupedId),
         Reactions::Build(_session, reactionsArray, client().meId()),
         MTPVector<MTPRestrictionReason>(),
-        MTPint(),
+        ttlPeriod > 0 ? MTP_int(ttlPeriod) : MTPint(),
         MTPint(),
         effectId > 0 ? MTP_long(effectId) : MTPlong(),
         MTPFactCheck(),
@@ -3371,6 +3414,10 @@ std::optional<NativeBridge::PreparedMessage> NativeBridge::prepareServiceMessage
             MTP_bytes(QByteArray()),
             MTPVector<MTPRichText>());
     }
+    const auto ttlPeriod = std::max(0, message.value("ttl_period").toInt());
+    if (ttlPeriod > 0) {
+        flags |= Flag::f_ttl_period;
+    }
     return PreparedMessage{
         .mtp = MTP_messageService(
             MTP_flags(flags),
@@ -3384,7 +3431,7 @@ std::optional<NativeBridge::PreparedMessage> NativeBridge::prepareServiceMessage
                 ? communityPhotoAction(action)
                 : Community::Action(_session, action, senderId, broadcast)),
             MTPMessageReactions(),
-            MTPint()),
+            ttlPeriod > 0 ? MTP_int(ttlPeriod) : MTPint()),
         .messageId = MsgId(int32(messageId)),
         .senderId = senderId,
     };
@@ -7026,6 +7073,15 @@ void NativeBridge::applyPinnedState(
             const auto messageId = MsgId(int32(id));
             if (const auto item = owner.message(peer, messageId)) {
                 item->setIsPinned(false);
+                const auto key = SeenKey(chatId, id);
+                if (const auto ttlIt = _pendingMessageTtl.find(key);
+                    ttlIt != _pendingMessageTtl.end()) {
+                    const auto ttlPeriod = ttlIt->second;
+                    _pendingMessageTtl.erase(ttlIt);
+                    if (ttlPeriod > 0) {
+                        item->applyTTL(item->date() + ttlPeriod);
+                    }
+                }
             }
             storage.remove(Storage::SharedMediaRemoveOne(
                 peer->id,
@@ -7050,6 +7106,7 @@ void NativeBridge::applyPinnedState(
         MsgRange{ MsgId(0), ServerMaxMsgId },
         int(ids.size())));
     for (const auto id : ids) {
+        _pendingMessageTtl.erase(SeenKey(chatId, id));
         if (const auto item = owner.message(peer, MsgId(int32(id)))) {
             item->setIsPinned(true);
         }
@@ -7210,6 +7267,41 @@ void NativeBridge::handleEvent(const QJsonObject &event) {
                 }
             }
         }
+    } else if (type == u"message.ttl_updated"_q) {
+        const auto chatId = data.value("chat_id").toVariant().toLongLong();
+        if (const auto history = historyForChatId(chatId)) {
+            auto changed = false;
+            for (const auto &entry : data.value("items").toArray()) {
+                const auto object = entry.toObject();
+                const auto messageId = object.value("id").toVariant().toLongLong();
+                if (messageId <= 0 || messageId > INT32_MAX) {
+                    continue;
+                }
+                const auto key = SeenKey(chatId, messageId);
+                const auto ttlPeriod = TimeId(std::max(0, object.value("ttl_period").toInt()));
+                const auto item = _session->data().message(
+                    history->peer,
+                    MsgId(int32(messageId)));
+                if (!item) {
+                    _pendingMessageTtl.erase(key);
+                    continue;
+                }
+                if (ttlPeriod <= 0) {
+                    _pendingMessageTtl.erase(key);
+                    item->applyTTL(0);
+                    changed = true;
+                } else if (item->isPinned()) {
+                    _pendingMessageTtl[key] = ttlPeriod;
+                } else {
+                    _pendingMessageTtl.erase(key);
+                    item->applyTTL(item->date() + ttlPeriod);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                _session->data().sendHistoryChangeNotifications();
+            }
+        }
     } else if (type == u"message.deleted"_q) {
         removeMessage(
             data.value("chat_id").toVariant().toLongLong(),
@@ -7325,6 +7417,20 @@ void NativeBridge::handleEvent(const QJsonObject &event) {
 		ensureUser(data, true);
 		_contactsDone = true;
 		finishInitialLoadIfReady();
+	} else if (type == u"chat.ttl"_q) {
+		const auto chatId = data.value("chat_id").toVariant().toLongLong();
+		const auto ttlPeriod = TimeId(std::max(0, data.value("ttl_period").toInt()));
+		if (const auto it = _communityChats.find(chatId); it != _communityChats.end()) {
+			it->second.insert("ttl_period", int(ttlPeriod));
+		}
+		if (const auto history = historyForChatId(chatId)) {
+			const auto peer = history->peer;
+			const auto effective = (peer->isSelf() || TopicChannels::IsTopicChannelPeer(peer))
+				? TimeId(0)
+				: ttlPeriod;
+			peer->setMessagesTTL(effective);
+			_session->data().sendHistoryChangeNotifications();
+		}
 	} else if (type == u"chat.pinned"_q) {
 		const auto chatId = data.value("chat_id").toVariant().toLongLong();
 		if (const auto history = historyForChatId(chatId)) {
@@ -7385,6 +7491,7 @@ void NativeBridge::resyncAfterGap(qint64 resumeFrom, qint64 observedSeq) {
 	_appliedReadStates.clear();
 	_pinnedSyncedChats.clear();
 	_pinnedIds.clear();
+	_pendingMessageTtl.clear();
 	_pinRevisions.clear();
 
 	_eventSeq = resumeFrom - 1;

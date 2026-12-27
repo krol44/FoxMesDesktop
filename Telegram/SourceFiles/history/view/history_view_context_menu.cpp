@@ -1219,7 +1219,9 @@ bool AddDeleteMessageAction(
 	menu->addAction(Ui::DeleteMessageContextAction(
 		menu->menu(),
 		callback,
-		item->ttlDestroyAt(),
+		(CustomBackend::Enabled() && item->isPinned())
+			? TimeId(0)
+			: item->ttlDestroyAt(),
 		[=] { delete menu; }));
 	return true;
 }

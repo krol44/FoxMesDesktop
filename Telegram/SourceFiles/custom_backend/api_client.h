@@ -415,6 +415,11 @@ public:
         const QString &emoticon,
         const QString &operationId,
         Callback done);
+    void setChatHistoryTTL(
+        qint64 chatId,
+        int ttlPeriod,
+        const QString &operationId,
+        Callback done);
 
     void stickerFavorites(Callback done);
     void setStickerFavorite(qint64 emojiId, bool favorited, const QString &operationId, Callback done);

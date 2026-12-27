@@ -39,7 +39,7 @@ TTLButton::TTLButton(
 		Data::PeerUpdate::Flag::MessagesTTL
 	) | rpl::on_next([=] {
 		_button.setText(CustomBackend::Enabled()
-			? CustomBackend::AutoDeleteBadgeText()
+			? CustomBackend::AutoDeleteBadgeText(peer->messagesTTL())
 			: Ui::FormatTTLBadge(peer->messagesTTL()));
 	}, _button.lifetime());
 }

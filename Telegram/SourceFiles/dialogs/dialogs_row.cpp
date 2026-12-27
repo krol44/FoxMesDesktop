@@ -214,7 +214,7 @@ constexpr auto kBlurRadius = 24;
 	const auto innerRect = QRect(QPoint(), partRect.size())
 		- st::dialogsTTLBadgeInnerMargins;
 	const auto ttlText = CustomBackend::Enabled()
-		? CustomBackend::AutoDeleteBadgeText()
+		? CustomBackend::AutoDeleteBadgeText(ttl)
 		: Ui::FormatTTLBadge(ttl);
 
 	Ui::PaintTimerIcon(q, innerRect, ttlText, st::premiumButtonFg->c);

@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "menu/menu_ttl_validator.h"
 
 #include "apiwrap.h"
+#include "custom_backend/error_alerts.h"
 #include "custom_backend/native_runtime.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
@@ -31,10 +32,6 @@ constexpr auto kToastDuration = crl::time(3500);
 void ShowAutoDeleteToast(
 		std::shared_ptr<Ui::Show> show,
 		not_null<PeerData*> peer) {
-	if (CustomBackend::Enabled()) {
-		show->showToast(CustomBackend::AutoDeleteInfoText(), kToastDuration);
-		return;
-	}
 	const auto period = peer->messagesTTL();
 	if (!period) {
 		show->showToast(tr::lng_ttl_about_tooltip_off(tr::now));
@@ -43,6 +40,8 @@ void ShowAutoDeleteToast(
 
 	const auto duration = (period == 5)
 		? u"5 seconds"_q
+		: CustomBackend::Enabled()
+		? CustomBackend::FormatAutoDeleteTTL(period)
 		: Ui::FormatTTL(period);
 	const auto text = peer->isBroadcast()
 		? tr::lng_ttl_about_tooltip_channel(tr::now, lt_duration, duration)
@@ -85,8 +84,15 @@ Args TTLValidator::createArgs() const {
 			peer->session().api().applyUpdates(result);
 			ShowAutoDeleteToast(show, peer);
 			state->savingRequestId = 0;
-		}).fail([=] {
+		}).fail([=](const MTP::Error &error) {
 			state->savingRequestId = 0;
+			if (CustomBackend::Enabled()) {
+				show->showToast(
+					CustomBackend::ErrorDisplayText(
+						error.type(),
+						error.code()),
+					kToastDuration);
+			}
 		}).send();
 		show->hideLayer();
 	};
@@ -102,19 +108,35 @@ Args TTLValidator::createArgs() const {
 			return tr::link(s, "tg://settings/auto_delete");
 		}),
 		tr::marked);
-	auto about = rpl::combine(
-		std::move(about1),
-		std::move(about2)
-	) | rpl::map([](const QString &s1, TextWithEntities &&s2) {
-		return TextWithEntities{ s1 }.append(u"\n\n"_q).append(std::move(s2));
-	});
+	auto about = rpl::producer<TextWithEntities>();
+	if (CustomBackend::Enabled()) {
+		about = std::move(about1) | rpl::map(tr::marked);
+	} else {
+		about = rpl::combine(
+			std::move(about1),
+			std::move(about2)
+		) | rpl::map([](const QString &s1, TextWithEntities &&s2) {
+			return TextWithEntities{ s1 }.append(u"\n\n"_q).append(std::move(s2));
+		});
+	}
 	const auto ttl = peer->messagesTTL();
-	return { std::move(show), ttl, std::move(about), std::move(callback) };
+	return {
+		.show = std::move(show),
+		.startTtl = ttl,
+		.about = std::move(about),
+		.callback = std::move(callback),
+		.customTtls = CustomBackend::Enabled()
+			? CustomBackend::AutoDeletePickerValues()
+			: std::vector<TimeId>(),
+		.formatTtl = CustomBackend::Enabled()
+			? Fn<QString(TimeId)>(CustomBackend::FormatAutoDeleteTTL)
+			: nullptr,
+	};
 }
 
 bool TTLValidator::can() const {
 	if (CustomBackend::Enabled()) {
-		return false;
+		return CustomBackend::CanEditAutoDelete(_peer);
 	}
 	return (_peer->isUser()
 			&& !_peer->isSelf()

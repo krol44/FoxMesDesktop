@@ -336,6 +336,11 @@ MTPMessageAction Action(
 			MTP_vector<MTPlong>(users));
 	} else if (type == u"pinned"_q) {
 		return MTP_messageActionPinMessage();
+	} else if (type == u"ttl_changed"_q) {
+		return MTP_messageActionSetMessagesTTL(
+			MTP_flags(0),
+			MTP_int(action.value("ttl_period").toInt()),
+			MTPlong());
 	} else if (type == u"call_scheduled"_q) {
 		return MTP_messageActionGroupCallScheduled(
 			call,

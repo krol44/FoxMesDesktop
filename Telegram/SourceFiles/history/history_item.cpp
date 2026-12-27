@@ -21,6 +21,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "chat_helpers/stickers_gift_box_pack.h"
 #include "core/application.h"
 #include "core/click_handler_types.h"
+#include "custom_backend/native_runtime.h"
 #include "data/business/data_shortcut_messages.h"
 #include "data/components/ephemeral_messages.h"
 #include "data/components/scheduled_messages.h"
@@ -2023,6 +2024,9 @@ void HistoryItem::setIsPinned(bool pinned) {
 	});
 	if (pinned) {
 		_flags |= MessageFlag::Pinned;
+		if (CustomBackend::Enabled() && _ttlDestroyAt) {
+			applyTTL(0);
+		}
 		if (_flags & MessageFlag::StoryItem) {
 			return;
 		}
@@ -4521,6 +4525,9 @@ bool HistoryItem::canUpdateDate() const {
 }
 
 void HistoryItem::applyTTL(TimeId destroyAt) {
+	if (CustomBackend::Enabled() && isPinned()) {
+		destroyAt = 0;
+	}
 	if (destroyAt && isTtlCoveredMedia()) {
 		const auto selfdestruct = Get<HistoryServiceSelfDestruct>();
 		const auto armed = selfdestruct
@@ -4540,6 +4547,10 @@ void HistoryItem::applyTTL(TimeId destroyAt) {
 		const auto session = &_history->session();
 		crl::on_main(session, [session, id = fullId()]{
 			if (const auto item = session->data().message(id)) {
+				if (CustomBackend::Enabled() && item->isPinned()) {
+					item->applyTTL(0);
+					return;
+				}
 				session->data().destroyMessageWithCacheCleanup(item);
 			}
 		});
@@ -6781,6 +6792,8 @@ void HistoryItem::setServiceMessageByAction(const MTPmessageAction &action) {
 		const auto period = action.vperiod().v;
 		const auto duration = (period == 5)
 			? u"5 seconds"_q
+			: CustomBackend::Enabled()
+			? CustomBackend::FormatAutoDeleteTTL(period)
 			: Ui::FormatTTL(period);
 		if (const auto from = action.vauto_setting_from(); from && period) {
 			if (const auto peer = _from->owner().peer(peerFromUser(*from))) {
