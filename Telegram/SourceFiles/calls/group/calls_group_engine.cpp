@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "calls/calls_instance.h"
 #include "core/application.h"
+#include "custom_backend/native_runtime.h"
 #include "main/main_app_config.h"
 #include "main/main_session.h"
 
@@ -45,9 +46,11 @@ std::unique_ptr<tgcalls::GroupInstanceInterface> CreateInstance(
 		descriptor.opusDnnWeights
 			= Core::App().calls().readVoipModel();
 	}
-	const auto legacy = session->appConfig().get<bool>(
-		u"tdesktop_voip_legacy_calls"_q,
-		false);
+	// FoxMes SFU and screen-share/camera quality patches target GroupInstanceCustomImpl.
+	const auto legacy = CustomBackend::Enabled()
+		|| session->appConfig().get<bool>(
+			u"tdesktop_voip_legacy_calls"_q,
+			false);
 	if (legacy) {
 		return std::make_unique<tgcalls::GroupInstanceCustomImpl>(
 			std::move(descriptor));

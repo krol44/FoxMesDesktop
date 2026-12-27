@@ -1,4 +1,4 @@
-FoxMes Desktop 1.14.3. This is the first cross-platform FoxMes Desktop release for Windows x64, macOS 13+ on Apple silicon, and Linux x86_64.
+FoxMes Desktop 1.14.4. Cross-platform FoxMes Desktop release for Windows x64, macOS 13+ on Apple silicon, and Linux x86_64 and arm64.
 
 ## Removing the quarantine
 
@@ -23,5 +23,5 @@ If SmartScreen still appears, select **More info → Run anyway**.
 ### Linux
 
 ```bash
-chmod +x FoxMes-*-linux-x86_64.AppImage
+chmod +x FoxMes-*-linux-*.AppImage
 ```

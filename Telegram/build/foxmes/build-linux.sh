@@ -7,8 +7,33 @@ fi
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 source_root="${FOXMES_SOURCE_ROOT:-$(cd "$script_dir/../../.." && pwd)}"
 artifact_root="${FOXMES_ARTIFACT_ROOT:-$source_root/artifacts/linux}"
-version="1.14.3"
-image_tag="foxmes:centos_env"
+version="1.14.4"
+linux_arch="${FOXMES_LINUX_ARCH:-$(uname -m)}"
+case "$linux_arch" in
+  x86_64|amd64)
+    package_arch="x86_64"
+    appimage_arch="x86_64"
+    elf_machine="62"
+    appimagetool_url="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+    appimagetool_sha256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+    runtime_url="https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
+    runtime_sha256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+    ;;
+  aarch64|arm64)
+    package_arch="arm64"
+    appimage_arch="aarch64"
+    elf_machine="183"
+    appimagetool_url="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-aarch64.AppImage"
+    appimagetool_sha256="f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158"
+    runtime_url="https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-aarch64"
+    runtime_sha256="00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444"
+    ;;
+  *)
+    echo "unsupported Linux architecture: $linux_arch" >&2
+    exit 1
+    ;;
+esac
+image_tag="foxmes:centos_env-$package_arch"
 appdir="$source_root/out/FoxMes.AppDir"
 tools="$source_root/out/foxmes-tools"
 
@@ -143,20 +168,33 @@ compile_app() {
     cmake --install /usr/src/tdesktop/out --config Release --prefix /usr
 }
 
+verify_binary_arch() {
+  local binary="$1" expected_machine="$2"
+  python3 - "$binary" "$expected_machine" <<'PY'
+import struct, sys
+path, expected = sys.argv[1], int(sys.argv[2])
+with open(path, "rb") as stream:
+    header = stream.read(20)
+if len(header) < 20 or header[:4] != b"\x7fELF":
+    raise SystemExit(f"not an ELF binary: {path}")
+if header[4] != 2 or header[5] != 1:
+    raise SystemExit(f"expected 64-bit little-endian ELF binary: {path}")
+machine = struct.unpack("<H", header[18:20])[0]
+if machine != expected:
+    raise SystemExit(f"expected ELF machine {expected}, got {machine}: {path}")
+PY
+}
+
 package_app() {
   test -x "$appdir/usr/bin/FoxMes"
+  verify_binary_arch "$appdir/usr/bin/FoxMes" "$elf_machine"
   rm -rf "$artifact_root"
   mkdir -p "$artifact_root" "$tools"
   ln -sfn usr/bin/FoxMes "$appdir/AppRun"
   cp "$appdir/usr/share/applications/ing.foxtail.FoxMes.desktop" "$appdir/ing.foxtail.FoxMes.desktop"
   cp "$appdir/usr/share/icons/hicolor/256x256/apps/ing.foxtail.FoxMes.png" "$appdir/ing.foxtail.FoxMes.png"
 
-  tar -C "$appdir" -cJf "$artifact_root/FoxMes-$version-linux-x86_64.tar.xz" .
-
-  appimagetool_url="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
-  appimagetool_sha256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
-  runtime_url="https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
-  runtime_sha256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+  tar -C "$appdir" -cJf "$artifact_root/FoxMes-$version-linux-$package_arch.tar.xz" .
 
   fetch_tool() {
     local url="$1" sha="$2" target="$3"
@@ -169,14 +207,14 @@ package_app() {
     echo "$sha  $target" | sha256sum --check --strict
   }
 
-  fetch_tool "$appimagetool_url" "$appimagetool_sha256" "$tools/appimagetool"
-  fetch_tool "$runtime_url" "$runtime_sha256" "$tools/runtime-x86_64"
-  chmod +x "$tools/appimagetool"
+  fetch_tool "$appimagetool_url" "$appimagetool_sha256" "$tools/appimagetool-$appimage_arch"
+  fetch_tool "$runtime_url" "$runtime_sha256" "$tools/runtime-$appimage_arch"
+  chmod +x "$tools/appimagetool-$appimage_arch"
 
-  ARCH=x86_64 "$tools/appimagetool" --appimage-extract-and-run \
-    --runtime-file "$tools/runtime-x86_64" \
+  ARCH="$appimage_arch" "$tools/appimagetool-$appimage_arch" --appimage-extract-and-run \
+    --runtime-file "$tools/runtime-$appimage_arch" \
     "$appdir" \
-    "$artifact_root/FoxMes-$version-linux-x86_64.AppImage"
+    "$artifact_root/FoxMes-$version-linux-$package_arch.AppImage"
 }
 
 case "$phase" in

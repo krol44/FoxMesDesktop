@@ -4,8 +4,8 @@ import json
 from pathlib import Path
 import sys
 
-VERSION = "1.14.3"
-VERSION_CODE = 1014003
+VERSION = "1.14.4"
+VERSION_CODE = 1014004
 RELEASE_URL = (
     "https://github.com/krol44/FoxMesDesktop/releases/download/v" + VERSION
 )
@@ -15,11 +15,14 @@ EXPECTED = {
     f"FoxMes-{VERSION}-macos-arm64.dmg",
     f"FoxMes-{VERSION}-linux-x86_64.AppImage",
     f"FoxMes-{VERSION}-linux-x86_64.tar.xz",
+    f"FoxMes-{VERSION}-linux-arm64.AppImage",
+    f"FoxMes-{VERSION}-linux-arm64.tar.xz",
 }
 PLATFORM_ASSETS = {
     "windows": f"FoxMes-{VERSION}-windows-x64-setup.exe",
     "macos": f"FoxMes-{VERSION}-macos-arm64.dmg",
     "linux_appimage": f"FoxMes-{VERSION}-linux-x86_64.AppImage",
+    "linux_appimage_arm64": f"FoxMes-{VERSION}-linux-arm64.AppImage",
 }
 
 

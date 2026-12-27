@@ -41,6 +41,8 @@ build_patch_list() {
     "FOXMES_VERSION_CODE: '$oc'" "FOXMES_VERSION_CODE: '$nc'"
   add_patch "$ROOT/.github/workflows/foxmes-release.yml" \
     "artifacts/linux/FoxMes-$ov-linux-x86_64.AppImage" "artifacts/linux/FoxMes-$nv-linux-x86_64.AppImage"
+  add_patch "$ROOT/.github/workflows/foxmes-release.yml" \
+    "artifacts/linux/FoxMes-$ov-linux-arm64.AppImage" "artifacts/linux/FoxMes-$nv-linux-arm64.AppImage"
 
   add_patch "$ROOT/Telegram/build/foxmes/verify-source.py" \
     "!= \"$oc\"" "!= \"$nc\""
@@ -79,6 +81,10 @@ build_patch_list() {
     "FoxMes-$ov-linux-x86_64.AppImage" "FoxMes-$nv-linux-x86_64.AppImage"
   add_patch "$ROOT/README.md" \
     "FoxMes-$ov-linux-x86_64.tar.xz" "FoxMes-$nv-linux-x86_64.tar.xz"
+  add_patch "$ROOT/README.md" \
+    "FoxMes-$ov-linux-arm64.AppImage" "FoxMes-$nv-linux-arm64.AppImage"
+  add_patch "$ROOT/README.md" \
+    "FoxMes-$ov-linux-arm64.tar.xz" "FoxMes-$nv-linux-arm64.tar.xz"
 
   add_patch "$ROOT/Telegram/build/foxmes/README.md" \
     "Version $ov is unsigned." "Version $nv is unsigned."

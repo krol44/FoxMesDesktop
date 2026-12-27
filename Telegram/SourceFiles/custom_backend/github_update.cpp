@@ -129,7 +129,13 @@ struct ReadyPackage {
 	} else if (qEnvironmentVariableIsEmpty("APPIMAGE")) {
 		return QString();
 	}
+#if defined(Q_PROCESSOR_ARM_64) || defined(__aarch64__)
+	return u"linux_appimage_arm64"_q;
+#elif defined(Q_PROCESSOR_X86_64) || defined(__x86_64__)
 	return u"linux_appimage"_q;
+#else
+	return QString();
+#endif
 #endif
 }
 

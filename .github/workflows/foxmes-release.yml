@@ -25,8 +25,8 @@ concurrency:
 env:
   FOXMES_DEPS_REVISION: '1'
   FOXMES_COLD_BUILD: ${{ github.event.inputs.cold_build == 'true' && '1' || '0' }}
-  FOXMES_VERSION: 1.14.3
-  FOXMES_VERSION_CODE: '1014003'
+  FOXMES_VERSION: 1.14.4
+  FOXMES_VERSION_CODE: '1014004'
 
 jobs:
   validate:
@@ -1403,7 +1403,7 @@ jobs:
         run: |
           desktop-file-validate out/FoxMes.AppDir/usr/share/applications/ing.foxtail.FoxMes.desktop
           appstreamcli validate --no-net out/FoxMes.AppDir/usr/share/metainfo/ing.foxtail.FoxMes.metainfo.xml
-          artifacts/linux/FoxMes-1.14.3-linux-x86_64.AppImage --appimage-extract >/dev/null
+          artifacts/linux/FoxMes-1.14.4-linux-x86_64.AppImage --appimage-extract >/dev/null
           ldd out/FoxMes.AppDir/usr/bin/FoxMes | tee /tmp/foxmes-ldd.txt
           ! grep -q 'not found' /tmp/foxmes-ldd.txt
       - name: Upload Linux packages
@@ -1414,12 +1414,335 @@ jobs:
           path: artifacts/linux/*
           if-no-files-found: error
 
+  linux-arm64-deps:
+    needs: validate
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      packages: write
+    env:
+      CENTOS_ENV_REVISION: '1'
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - name: Record the job start
+        shell: bash
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          submodules: recursive
+      - name: Resolve the centos_env image reference
+        shell: bash
+        env:
+          DIGEST: "${{ hashFiles('Telegram/build/docker/centos_env/Dockerfile', 'Telegram/build/docker/centos_env/gen_dockerfile.py', 'Telegram/build/docker/centos_env/pyproject.toml', 'Telegram/build/docker/centos_env/poetry.lock') }}"
+        run: |
+          set -euo pipefail
+          repo="$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          suffix=
+          if [ "$FOXMES_COLD_BUILD" = 1 ]; then suffix="-cold-$GITHUB_RUN_ID"; fi
+          echo "FOXMES_CENTOS_ENV_IMAGE=ghcr.io/$repo/centos_env:$CENTOS_ENV_REVISION-arm64-$DIGEST$suffix" >> "$GITHUB_ENV"
+      - name: Log in to ghcr.io
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '${{ secrets.GITHUB_TOKEN }}' \
+            | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
+      - name: Install build and validation prerequisites
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes appstream desktop-file-utils pipx
+          pipx install poetry
+      - name: Prepare the centos_env image
+        shell: bash
+        env:
+          FOXMES_REQUIRE_IMAGE_PUBLISH: '1'
+          FOXMES_REBUILD_IMAGE: ${{ env.FOXMES_COLD_BUILD }}
+        run: bash Telegram/build/foxmes/build-linux.sh image
+      - name: Record the prepared image digest
+        id: image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$(docker image inspect "$FOXMES_CENTOS_ENV_IMAGE" --format '{{index .RepoDigests 0}}')"
+          [[ "$image" == ghcr.io/*@sha256:* ]]
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+  linux-arm64-prepare:
+    needs: linux-arm64-deps
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: ['prepare']
+    permissions:
+      contents: read
+      packages: write
+    env:
+      FOXMES_CENTOS_ENV_IMAGE: ${{ needs.linux-arm64-deps.outputs.image }}
+      FOXMES_REQUIRE_PREPARED_IMAGE: '1'
+      FOXMES_SHARD_INDEX: ${{ matrix.shard }}
+      FOXMES_SHARD_COUNT: '4'
+      FOXMES_BUILD_ID: ${{ github.run_id }}-linux-arm64-${{ matrix.shard }}
+    steps:
+      - name: Record the job start
+        shell: bash
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          submodules: recursive
+      - name: Log in to ghcr.io
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '${{ secrets.GITHUB_TOKEN }}' \
+            | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
+      - name: Restore the Linux arm64 compiler cache
+        if: env.FOXMES_COLD_BUILD != '1'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/foxmes-ccache
+          key: Linux-arm64-ccache-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            Linux-arm64-ccache-shard-${{ matrix.shard }}-
+      - name: Budget the compile step
+        id: budget
+        shell: bash
+        run: |
+          minutes=$(( 330 - ($(date +%s) - JOB_STARTED) / 60 ))
+          [ "$minutes" -ge 15 ] || minutes=15
+          echo "The compile step may run for $minutes minutes"
+          echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
+      - name: Prepare shared build objects
+        id: compile
+        timeout-minutes: ${{ fromJSON(steps.budget.outputs.minutes) }}
+        shell: bash
+        env:
+          FOXMES_CCACHE_DIR: ${{ runner.temp }}/foxmes-ccache
+        run: bash Telegram/build/foxmes/build-linux.sh prepare
+      - name: Stop the build container
+        if: always()
+        shell: bash
+        run: docker ps -q --filter "label=foxmes-build=$FOXMES_BUILD_ID" | xargs -r docker kill
+      - name: Save the Linux arm64 compiler cache
+        if: env.FOXMES_COLD_BUILD != '1' && always() && steps.compile.outcome != 'skipped'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/foxmes-ccache
+          key: Linux-arm64-ccache-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Upload linux arm64 prepared objects
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: intermediate-linux-arm64-objects-${{ matrix.shard }}
+          path: artifacts/transfer/linux-objects-${{ matrix.shard }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+
+  linux-arm64-compile:
+    needs: [linux-arm64-deps, linux-arm64-prepare]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [0, 1, 2, 3]
+    permissions:
+      contents: read
+      packages: write
+    env:
+      FOXMES_CENTOS_ENV_IMAGE: ${{ needs.linux-arm64-deps.outputs.image }}
+      FOXMES_REQUIRE_PREPARED_IMAGE: '1'
+      FOXMES_SHARD_INDEX: ${{ matrix.shard }}
+      FOXMES_SHARD_COUNT: '4'
+      FOXMES_BUILD_ID: ${{ github.run_id }}-linux-arm64-${{ matrix.shard }}
+    steps:
+      - name: Record the job start
+        shell: bash
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          submodules: recursive
+      - name: Log in to ghcr.io
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '${{ secrets.GITHUB_TOKEN }}' \
+            | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
+      - name: Download shared linux arm64 build objects
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          name: intermediate-linux-arm64-objects-prepare
+          path: ${{ runner.temp }}/foxmes-prepare
+      - name: Restore the Linux arm64 compiler cache
+        if: env.FOXMES_COLD_BUILD != '1'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/foxmes-ccache
+          key: Linux-arm64-ccache-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            Linux-arm64-ccache-shard-${{ matrix.shard }}-
+      - name: Budget the compile step
+        id: budget
+        shell: bash
+        run: |
+          minutes=$(( 330 - ($(date +%s) - JOB_STARTED) / 60 ))
+          [ "$minutes" -ge 15 ] || minutes=15
+          echo "The compile step may run for $minutes minutes"
+          echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
+      - name: Compile the object shard
+        id: compile
+        timeout-minutes: ${{ fromJSON(steps.budget.outputs.minutes) }}
+        shell: bash
+        env:
+          FOXMES_CCACHE_DIR: ${{ runner.temp }}/foxmes-ccache
+          FOXMES_PREPARED_OBJECTS_DIR: ${{ runner.temp }}/foxmes-prepare
+        run: bash Telegram/build/foxmes/build-linux.sh shard
+      - name: Stop the build container
+        if: always()
+        shell: bash
+        run: docker ps -q --filter "label=foxmes-build=$FOXMES_BUILD_ID" | xargs -r docker kill
+      - name: Save the Linux arm64 compiler cache
+        if: env.FOXMES_COLD_BUILD != '1' && always() && steps.compile.outcome != 'skipped'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/foxmes-ccache
+          key: Linux-arm64-ccache-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Upload linux arm64 object shard
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: intermediate-linux-arm64-objects-${{ matrix.shard }}
+          path: artifacts/transfer/linux-objects-${{ matrix.shard }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+
+  linux-arm64-build:
+    needs: [linux-arm64-deps, linux-arm64-prepare, linux-arm64-compile]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      packages: write
+    env:
+      FOXMES_CENTOS_ENV_IMAGE: ${{ needs.linux-arm64-deps.outputs.image }}
+      FOXMES_REQUIRE_PREPARED_IMAGE: '1'
+      FOXMES_BUILD_ID: ${{ github.run_id }}-linux-arm64-link
+    steps:
+      - name: Record the job start
+        shell: bash
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          submodules: recursive
+      - name: Log in to ghcr.io
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '${{ secrets.GITHUB_TOKEN }}' \
+            | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
+      - name: Download linux arm64 object shards
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          pattern: intermediate-linux-arm64-objects-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/foxmes-objects
+      - name: Budget the link step
+        id: budget
+        shell: bash
+        run: |
+          minutes=$(( 330 - ($(date +%s) - JOB_STARTED) / 60 ))
+          [ "$minutes" -ge 15 ] || minutes=15
+          echo "The compile step may run for $minutes minutes"
+          echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
+      - name: Link the imported objects
+        id: compile
+        timeout-minutes: ${{ fromJSON(steps.budget.outputs.minutes) }}
+        shell: bash
+        env:
+          FOXMES_OBJECTS_DIR: ${{ runner.temp }}/foxmes-objects
+        run: bash Telegram/build/foxmes/build-linux.sh link
+      - name: Stop the build container
+        if: always()
+        shell: bash
+        run: docker ps -q --filter "label=foxmes-build=$FOXMES_BUILD_ID" | xargs -r docker kill
+      - name: Archive the compiled linux arm64 app
+        if: ${{ github.event.inputs.only_cache != 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -czf linux-arm64-app.tar.gz -C out FoxMes.AppDir
+      - name: Upload linux-arm64-app
+        if: ${{ github.event.inputs.only_cache != 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: intermediate-linux-arm64-app
+          path: linux-arm64-app.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+
+  linux-arm64:
+    needs: linux-arm64-build
+    if: ${{ github.event.inputs.only_cache != 'true' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - name: Install validation prerequisites
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes appstream desktop-file-utils
+      - name: Download linux-arm64-app
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          name: intermediate-linux-arm64-app
+          path: ${{ runner.temp }}/foxmes-transfer
+      - name: Restore the compiled linux arm64 app
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          tar -xzf "$RUNNER_TEMP/foxmes-transfer/linux-arm64-app.tar.gz" -C out
+      - name: Build Linux arm64 packages
+        shell: bash
+        run: |
+          bash Telegram/build/foxmes/build-linux.sh package
+      - name: Validate Linux arm64 package metadata
+        shell: bash
+        run: |
+          desktop-file-validate out/FoxMes.AppDir/usr/share/applications/ing.foxtail.FoxMes.desktop
+          appstreamcli validate --no-net out/FoxMes.AppDir/usr/share/metainfo/ing.foxtail.FoxMes.metainfo.xml
+          artifacts/linux/FoxMes-1.14.4-linux-arm64.AppImage --appimage-extract >/dev/null
+          ldd out/FoxMes.AppDir/usr/bin/FoxMes | tee /tmp/foxmes-ldd.txt
+          ! grep -q 'not found' /tmp/foxmes-ldd.txt
+      - name: Upload Linux arm64 packages
+        if: ${{ github.event.inputs.only_cache != 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: foxmes-linux-arm64
+          path: artifacts/linux/*
+          if-no-files-found: error
+
   # Caches saved by a tag run are visible only to that tag, so the compiler
   # caches the next release starts from are refreshed by a run on the default branch.
 
   refresh-caches:
     if: ${{ github.event.inputs.cold_build != 'true' && github.ref_type == 'tag' }}
-    needs: [validate, windows, macos, linux]
+    needs: [validate, windows, macos, linux, linux-arm64]
     runs-on: ubuntu-24.04
     permissions:
       actions: write
@@ -1437,7 +1760,7 @@ jobs:
 
   cleanup-caches:
     if: ${{ github.event.inputs.cold_build != 'true' && !cancelled() && !contains(needs.*.result, 'failure') }}
-    needs: [windows-deps, windows-prepare, windows-compile, windows-build, macos-deps, macos-prepare, macos-compile, macos-build, linux-deps, linux-prepare, linux-compile, linux-build, windows, macos, linux]
+    needs: [windows-deps, windows-prepare, windows-compile, windows-build, macos-deps, macos-prepare, macos-compile, macos-build, linux-deps, linux-prepare, linux-compile, linux-build, linux-arm64-deps, linux-arm64-prepare, linux-arm64-compile, linux-arm64-build, windows, macos, linux, linux-arm64]
     runs-on: ubuntu-24.04
     permissions:
       actions: write
@@ -1461,7 +1784,7 @@ jobs:
               stale --json id --jq '.[].id'
             done)"
           elif [ "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" ]; then
-            ids="$(for prefix in Windows-x64-ccache- macOS-arm64-ccache- Linux-x64-ccache-; do
+            ids="$(for prefix in Windows-x64-ccache- macOS-arm64-ccache- Linux-x64-ccache- Linux-arm64-ccache-; do
               for shard in prepare 0 1 2 3; do
                 stale --key "${prefix}shard-$shard-" --json id --jq '.[1:][].id'
               done
@@ -1475,8 +1798,8 @@ jobs:
           done
 
   provenance:
-    if: ${{ !cancelled() && github.event.inputs.only_cache != 'true' && needs.windows.result == 'success' && needs.macos.result == 'success' && needs.linux.result == 'success' }}
-    needs: [windows, macos, linux]
+    if: ${{ !cancelled() && github.event.inputs.only_cache != 'true' && needs.windows.result == 'success' && needs.macos.result == 'success' && needs.linux.result == 'success' && needs.linux-arm64.result == 'success' }}
+    needs: [windows, macos, linux, linux-arm64]
     runs-on: ubuntu-24.04
     permissions:
       contents: read

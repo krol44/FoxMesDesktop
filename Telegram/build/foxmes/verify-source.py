@@ -25,8 +25,8 @@ FORBIDDEN = (
     "krol44/FoxMes/releases",
 )
 
-PINNED_RUNNERS = ("windows-2025", "macos-26", "ubuntu-24.04")
-HOSTED_RUNNERS = ("windows-2025", "macos-26", "ubuntu-24.04")
+PINNED_RUNNERS = ("windows-2025", "macos-26", "ubuntu-24.04", "ubuntu-24.04-arm")
+HOSTED_RUNNERS = ("windows-2025", "macos-26", "ubuntu-24.04", "ubuntu-24.04-arm")
 
 OLD_RELEASE_WORKFLOWS = (
     "linux.yml",
@@ -129,7 +129,7 @@ def unguarded_release_uploads(workflow: str) -> list:
             if dependency and job_name == dependency.group(1) + "-deps":
                 continue
             objects = re.search(
-                r"^          name: intermediate-(windows|macos|linux)-objects-\$\{\{ matrix\.shard \}\}$",
+                r"^          name: intermediate-(windows|macos|linux(?:-arm64)?)-objects-\$\{\{ matrix\.shard \}\}$",
                 step, re.M)
             if objects and job_name in (objects.group(1) + "-prepare", objects.group(1) + "-compile"):
                 continue
@@ -214,9 +214,9 @@ def main() -> int:
     for line in (ROOT / "Telegram/build/version").read_text(encoding="utf-8").splitlines():
         key, value = line.split(maxsplit=1)
         version_values[key] = value
-    if version_values.get("AppVersion") != "1014003":
+    if version_values.get("AppVersion") != "1014004":
         failures.append("Telegram/build/version has an unexpected version code")
-    if version_values.get("AppVersionStr") != "1.14.3":
+    if version_values.get("AppVersionStr") != "1.14.4":
         failures.append("Telegram/build/version has an unexpected version string")
 
     startup_task = (
@@ -405,6 +405,13 @@ def main() -> int:
     )
     if "export DEBUG=" not in linux_script or "export LTO=" not in linux_script:
         failures.append("build-linux.sh no longer clears DEBUG and LTO")
+    if "verify_binary_arch" not in linux_script:
+        failures.append("build-linux.sh does not assert the ELF architecture")
+    for token in ("linux-arm64.AppImage", "linux-arm64.tar.xz", "linux_appimage_arm64"):
+        if token not in manifest:
+            failures.append(f"make-release-manifest.py is missing {token}")
+    if "linux_appimage_arm64" not in update_source:
+        failures.append("github_update.cpp is missing linux_appimage_arm64")
 
     failures.extend(untracked_build_sources())
 
