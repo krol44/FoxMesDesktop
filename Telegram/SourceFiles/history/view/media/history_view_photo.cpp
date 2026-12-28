@@ -713,8 +713,10 @@ QImage Photo::prepareImageCacheWithLarge(QSize outer, Image *large) const {
 		blurred = thumbnail;
 	} else if (const auto small = _dataMedia->image(Size::Small)) {
 		blurred = small;
-		} else {
-			blurred = large;
+	} else if (large) {
+		blurred = large;
+	} else {
+		blurred = _dataMedia->image(Size::Large);
 	}
 	const auto resize = large
 		? ::Media::Streaming::DecideFrameResize(outer, large->size())

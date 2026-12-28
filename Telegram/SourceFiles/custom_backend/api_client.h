@@ -129,7 +129,7 @@ public:
     void directChat(qint64 userId, Callback done);
     void requestChat(qint64 userId, Callback done);
     void answerChatRequest(qint64 chatId, bool accept, Callback done);
-    void forwardMessages(qint64 chatId, qint64 sourceChatId, qint64 threadRootId, const QList<qint64> &messageIds, bool dropAuthor, std::optional<int> videoTimestamp, const QString &operationId, Callback done);
+    void forwardMessages(qint64 chatId, qint64 sourceChatId, const QList<qint64> &messageIds, bool dropAuthor, std::optional<int> videoTimestamp, const QString &operationId, Callback done);
     void pinnedMessages(qint64 chatId, int limit, Callback done);
     void pinMessage(
         qint64 chatId,
@@ -257,6 +257,18 @@ public:
         const QString &text,
         const QJsonArray &entities,
         qint64 expectedRevision,
+        Callback done,
+        qint64 chatId = 0);
+    void sendRichMessage(
+        qint64 chatId,
+        const QJsonObject &article,
+        bool silent,
+        Callback done);
+    void editRichMessage(
+        qint64 chatId,
+        qint64 messageId,
+        const QJsonObject &article,
+        qint64 expectedRevision,
         Callback done);
     void deleteMessage(qint64 messageId, Callback done);
     void deleteMessages(
@@ -272,7 +284,8 @@ public:
         const std::vector<DocumentId> &reactions,
         qint64 expectedRevision,
         const QString &operationId,
-        Callback done);
+        Callback done,
+        qint64 chatId = 0);
     void operationResult(const QString &operationId, Callback done);
     void markRead(qint64 chatId, qint64 messageId, Callback done = {});
     void createMeet(qint64 chatId, const QString &operationId, Callback done);
@@ -458,9 +471,7 @@ public:
         qint64 chatId,
         const QString &sha256,
         const QString &operationId,
-        Callback done,
-        qint64 messageId = 0,
-        qint64 threadRootId = 0);
+        Callback done);
     void deleteSavedGif(qint64 gifId, Callback done);
 
     using ProgressCallback = std::function<void(qint64 sent, qint64 total)>;

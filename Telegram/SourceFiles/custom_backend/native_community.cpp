@@ -33,12 +33,9 @@ namespace {
 [[nodiscard]] MTPChatBannedRights MemberRestrictions(
 		const QJsonObject &chat) {
 	using Flag = MTPDchatBannedRights::Flag;
-	auto flags = Flag::f_change_info
+	const auto flags = Flag::f_change_info
 		| Flag::f_send_polls
 		| Flag::f_manage_topics;
-	if (Number(chat, "discussion_of") > 0) {
-		flags |= Flag::f_send_voices | Flag::f_send_roundvideos;
-	}
 	return MTP_chatBannedRights(MTP_flags(flags), MTP_int(0));
 }
 
@@ -232,7 +229,7 @@ MTPChatFull ChannelFull(
 		MTPStickerSet(),
 		MTP_int(floor),
 		MTPint(),
-		MTP_long(linkedChatId),
+		linkedChatId > 0 ? MTP_long(linkedChatId) : MTPlong(),
 		MTPChannelLocation(),
 		MTPint(),
 		MTPint(),

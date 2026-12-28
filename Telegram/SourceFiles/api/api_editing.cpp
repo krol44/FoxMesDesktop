@@ -819,6 +819,19 @@ mtpRequestId EditRichMessage(
 			}
 			return requestId;
 		}
+		if (CustomBackend::Enabled()) {
+			constexpr auto kFoxMesRequestId = mtpRequestId(-1);
+			if (const auto bridge = CustomBackend::BridgeFor(&item->history()->session())) {
+				bridge->editRichMessage(item, *current, [=](QString error) {
+					if (error.isEmpty()) {
+						if (done) done(kFoxMesRequestId);
+					} else {
+						if (fail) fail(error, kFoxMesRequestId);
+					}
+				});
+				return kFoxMesRequestId;
+			}
+		}
 		return api->request(MTPmessages_EditMessage(
 			MTP_flags(flags),
 			item->history()->peer->input(),

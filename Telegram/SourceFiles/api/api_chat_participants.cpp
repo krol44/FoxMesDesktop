@@ -1047,9 +1047,6 @@ auto ChatParticipants::similarLoaded() const
 }
 
 void ChatParticipants::loadRecommendations() {
-	if (CustomBackend::Enabled() && !_recommendations.requestId) {
-		_recommendationsLoaded = false;
-	}
 	if (_recommendationsLoaded.current() || _recommendations.requestId) {
 		return;
 	}

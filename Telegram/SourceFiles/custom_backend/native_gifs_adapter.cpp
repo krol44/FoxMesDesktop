@@ -9,7 +9,6 @@ This file is part of FoxMes Desktop.
 #include "custom_backend/native_bridge.h"
 #include "custom_backend/native_runtime.h"
 #include "custom_backend/native_streaming_loader.h"
-#include "custom_backend/native_topic_channels.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
 #include "data/data_file_origin.h"
@@ -242,18 +241,6 @@ void Toggle(
 		}
 		Request(strong);
 	};
-	if (const auto item = message ? session->data().message(*message) : nullptr) {
-		if (const auto source = TopicChannels::GifSourceOf(item)) {
-			ClientFor(session).saveGif(
-				source.chatId,
-				sha256,
-				QString(),
-				done,
-				source.messageId,
-				source.threadRootId);
-			return;
-		}
-	}
 	bridge->resolveChatId(history, [weak, sha256, done](qint64 chatId) {
 		const auto strong = weak.get();
 		if (!strong || chatId <= 0 || !BridgeFor(strong)) {

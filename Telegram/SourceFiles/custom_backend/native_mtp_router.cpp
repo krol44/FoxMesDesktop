@@ -17,7 +17,6 @@ This file is part of FoxMes Desktop.
 #include "custom_backend/native_conference_adapter.h"
 #include "custom_backend/native_contacts_adapter.h"
 #include "custom_backend/native_history_loader.h"
-#include "custom_backend/native_topic_channels.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
@@ -111,7 +110,6 @@ bool Intercepts(const SerializedRequest &request) {
 		|| Conferences::Intercepts(request)
 		|| Contacts::Intercepts(request)
 		|| ChatRequests::Intercepts(request)
-		|| TopicChannels::Intercepts(request)
 		|| StickerSets::Intercepts(request)
 		|| ChatState::Intercepts(request)
 		|| Reports::Intercepts(request)
@@ -138,8 +136,6 @@ void Intercept(
 		Contacts::Intercept(instance, requestId, request);
 	} else if (ChatRequests::Intercepts(request)) {
 		ChatRequests::Intercept(instance, requestId, request);
-	} else if (TopicChannels::Intercepts(request)) {
-		TopicChannels::Intercept(instance, requestId, request);
 	} else if (StickerSets::Intercepts(request)) {
 		StickerSets::Intercept(instance, requestId, request);
 	} else if (ChatState::Intercepts(request)) {

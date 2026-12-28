@@ -5,7 +5,6 @@
 #include "custom_backend/native_bridge.h"
 #include "custom_backend/native_mtp_router.h"
 #include "custom_backend/native_runtime.h"
-#include "custom_backend/native_topic_channels.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/view/history_view_element.h"
@@ -119,7 +118,7 @@ void Intercept(
             answer.fail(u"PEER_ID_INVALID"_q);
             return;
         }
-        if (peer->isSelf() || TopicChannels::IsTopicChannelPeer(peer)) {
+        if (peer->isSelf()) {
             answer.fail(u"TTL_NOT_ALLOWED"_q, 400);
             return;
         }

@@ -104,10 +104,6 @@ enum class DefaultNotify : uint8_t;
 
 namespace CustomBackend {
 
-namespace TopicChannels {
-struct PostedComment;
-} // namespace TopicChannels
-
 struct ReplyTarget {
 	qint64 messageId = 0;
 	PeerId peer;
@@ -209,17 +205,6 @@ public:
         ReplyTarget replyTo = {},
         const QString &reuseClientNonce = QString(),
         const SendOptions &options = {});
-    void sendComment(
-        History *history,
-        const TextWithEntities &text,
-        ReplyTarget replyTo,
-        MsgId rootId,
-        std::optional<MsgId> localMessageId,
-        const QString &reuseClientNonce = QString());
-    void finishCommentSend(
-        History *history,
-        const std::vector<qint64> &localIds,
-        const TopicChannels::PostedComment &posted);
     void sendFiles(
         History *history,
         std::vector<UploadSpec> files,
@@ -246,6 +231,14 @@ public:
         HistoryItem *item,
         const TextWithEntities &text,
         Data::WebPageDraft webPage = {},
+        std::function<void(QString)> done = {});
+    void sendRichMessage(
+        not_null<HistoryItem*> item,
+        const MTPInputRichMessage &richMessage,
+        const Api::SendAction &action);
+    void editRichMessage(
+        not_null<HistoryItem*> item,
+        const MTPInputRichMessage &richMessage,
         std::function<void(QString)> done = {});
     void deleteMessages(
         History *history,
@@ -324,7 +317,6 @@ public:
         History *source,
         History *target,
         const std::vector<int32_t> &ids,
-        MsgId threadRootId,
         bool dropAuthor,
         std::optional<int> videoTimestamp,
         std::function<void(QString error)> done = {});
@@ -395,6 +387,7 @@ public:
 		double videoStartTs = 0.,
 		std::function<void()> fail = nullptr);
 	[[nodiscard]] QJsonObject communityChat(qint64 chatId) const;
+	[[nodiscard]] bool isPersonalChannel(qint64 chatId) const;
 
 	[[nodiscard]] Main::Session &session() const {
 		return *_session;
@@ -405,10 +398,6 @@ public:
 	[[nodiscard]] std::optional<MTPMessage> prepareAnswerMessage(
 		History *history,
 		const QJsonObject &message);
-	HistoryItem *applyThreadMessage(
-		History *history,
-		const QJsonObject &message,
-		NewMessageType type);
 	[[nodiscard]] MTPEphemeralMessage welcomeMessage(
 		const QJsonObject &welcome,
 		bool isTemplate) const;
@@ -524,7 +513,6 @@ private:
     void loadDefaultNotifySettings();
     void refreshSelf();
     void applySelfCapabilities(const QJsonObject &user);
-    void offerTopicChannels();
     void startLiveUpdates();
     void applyDefaultNotifySettingsPayload(const QJsonObject &settings);
     void applyNotificationSettings(
@@ -763,8 +751,6 @@ private:
 	bool _canDisableAutoDelete = false;
 	rpl::variable<bool> _canCreateGroups = false;
 	rpl::variable<bool> _canCreateChannels = false;
-	bool _topicChannelsPrompt = false;
-	bool _topicChannelsPromptOffered = false;
 	std::unordered_map<qint64, QJsonObject> _communityChats;
 	std::unique_ptr<LiveUpdatesConnection> _liveUpdates;
 	rpl::lifetime _liveUpdatesLifetime;

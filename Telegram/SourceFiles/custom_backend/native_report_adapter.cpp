@@ -4,7 +4,6 @@
 #include "custom_backend/native_bridge.h"
 #include "custom_backend/native_mtp_router.h"
 #include "custom_backend/native_runtime.h"
-#include "custom_backend/native_topic_channels.h"
 #include "data/data_session.h"
 #include "history/history.h"
 #include "history/history_item.h"
@@ -24,8 +23,6 @@ using Mtp::Reader;
 
 struct Target {
 	QString path;
-	bool discussion = false;
-	qint64 discussionPeerChannelId = 0;
 
 	[[nodiscard]] explicit operator bool() const {
 		return !path.isEmpty();
@@ -40,25 +37,11 @@ struct Target {
 		if (rawId <= 0) {
 			return {};
 		}
-		if (const auto sourceId = TopicChannels::ChannelOfDiscussion(rawId); sourceId > 0) {
-			return {
-				.path = u"/chats/%1/report"_q.arg(sourceId),
-				.discussion = true,
-				.discussionPeerChannelId = rawId,
-			};
-		}
 		return { .path = u"/chats/%1/report"_q.arg(rawId) };
 	}, [&](const MTPDinputPeerChannelFromMessage &data) -> Target {
 		const auto rawId = qint64(data.vchannel_id().v);
 		if (rawId <= 0) {
 			return {};
-		}
-		if (const auto sourceId = TopicChannels::ChannelOfDiscussion(rawId); sourceId > 0) {
-			return {
-				.path = u"/chats/%1/report"_q.arg(sourceId),
-				.discussion = true,
-				.discussionPeerChannelId = rawId,
-			};
 		}
 		return { .path = u"/chats/%1/report"_q.arg(rawId) };
 	}, [&](const MTPDinputPeerUser &data) -> Target {
@@ -91,47 +74,16 @@ struct Target {
 		if (rawId <= 0) {
 			return {};
 		}
-		if (const auto sourceId = TopicChannels::ChannelOfDiscussion(rawId); sourceId > 0) {
-			return {
-				.path = u"/chats/%1/report"_q.arg(sourceId),
-				.discussion = true,
-				.discussionPeerChannelId = rawId,
-			};
-		}
 		return { .path = u"/chats/%1/report"_q.arg(rawId) };
 	}, [](const MTPDinputChannelFromMessage &data) -> Target {
 		const auto rawId = qint64(data.vchannel_id().v);
 		if (rawId <= 0) {
 			return {};
 		}
-		if (const auto sourceId = TopicChannels::ChannelOfDiscussion(rawId); sourceId > 0) {
-			return {
-				.path = u"/chats/%1/report"_q.arg(sourceId),
-				.discussion = true,
-				.discussionPeerChannelId = rawId,
-			};
-		}
 		return { .path = u"/chats/%1/report"_q.arg(rawId) };
 	}, [](const MTPDinputChannelEmpty &) -> Target {
 		return {};
 	});
-}
-
-[[nodiscard]] qint64 ResolveDiscussionRootId(
-		not_null<Main::Session*> session,
-		const Target &target,
-		const QVector<MTPint> &ids) {
-	if (!target.discussion || target.discussionPeerChannelId <= 0 || ids.isEmpty()) {
-		return 0;
-	}
-	const auto peerId = peerFromChannel(ChannelId(target.discussionPeerChannelId));
-	const auto firstMsgId = MsgId(ids.front().v);
-	if (const auto item = session->data().message(peerId, firstMsgId)) {
-		if (const auto rootId = TopicChannels::RootOf(item); rootId > 0) {
-			return qint64(rootId.bare);
-		}
-	}
-	return 0;
 }
 
 [[nodiscard]] QString ReasonCode(const MTPReportReason &reason) {
@@ -210,17 +162,11 @@ void HandleMessagesReport(
 		messageIds.append(qint64(id.v));
 	}
 
-	auto body = QJsonObject{
+	const auto body = QJsonObject{
 		{ u"messageIds"_q, messageIds },
 		{ u"option"_q, QString::fromUtf8(option.v) },
 		{ u"comment"_q, qs(message) },
 	};
-	if (target.discussion) {
-		body.insert(u"discussion"_q, true);
-		if (const auto rootId = ResolveDiscussionRootId(session, target, ids.v); rootId > 0) {
-			body.insert(u"threadRootId"_q, rootId);
-		}
-	}
 
 	client->communityRequest("POST", target.path, body, [answer](
 			const QJsonDocument &doc,
@@ -331,16 +277,10 @@ void HandleChannelsReportSpam(
 		messageIds.append(qint64(id.v));
 	}
 
-	auto body = QJsonObject{
+	const auto body = QJsonObject{
 		{ u"messageIds"_q, messageIds },
 		{ u"reason"_q, u"spam"_q },
 	};
-	if (target.discussion) {
-		body.insert(u"discussion"_q, true);
-		if (const auto rootId = ResolveDiscussionRootId(session, target, ids.v); rootId > 0) {
-			body.insert(u"threadRootId"_q, rootId);
-		}
-	}
 
 	client->communityRequest("POST", target.path, body, [answer](
 			const QJsonDocument &doc,

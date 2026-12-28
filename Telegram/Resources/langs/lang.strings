@@ -426,10 +426,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_fox_mes_no_connection" = "No connection to FoxMes. Retrying…";
 "lng_fox_mes_browser_failed" = "Unable to open the browser. Open the link manually.";
 "lng_fox_mes_login_done" = "Done. Loading FoxMes…";
-"lng_fox_mes_channels_prompt_title" = "Subscribe to channels";
-"lng_fox_mes_channels_prompt_about" = "Pick the channels you like. You can always find them later in Search, on the Channels tab.";
-"lng_fox_mes_channels_prompt_subscribe" = "Subscribe";
-"lng_fox_mes_channels_prompt_later" = "Later";
 "lng_fox_mes_chat_request" = "Request chat";
 "lng_fox_mes_chat_request_sent" = "Request sent";
 "lng_fox_mes_chat_request_sent_about" = "{user} will be able to chat with you after accepting the request.";

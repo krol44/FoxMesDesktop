@@ -20,7 +20,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "menu/menu_mark_as_read.h"
 #include "boxes/about_box.h"
 #include "boxes/background_box.h"
-#include "custom_backend/native_topic_channels.h"
 #include "boxes/share_box.h"
 #include "boxes/star_gift_box.h"
 #include "chat_helpers/compose/compose_show.h"
@@ -1600,8 +1599,7 @@ void Filler::addThemeEdit() {
 	if (const auto channel = _peer->asChannel();
 		channel
 		&& CustomBackend::Enabled()
-		&& channel->amIn()
-		&& !CustomBackend::TopicChannels::IsDiscussionPeer(channel)) {
+		&& channel->amIn()) {
 		const auto controller = _controller;
 		if (channel->amCreator()) {
 			_addAction(

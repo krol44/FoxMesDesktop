@@ -7,6 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "iv/editor/iv_editor_session.h"
 
+#include "custom_backend/api_client.h"
+#include "custom_backend/native_bridge.h"
+#include "custom_backend/native_runtime.h" 
+
 #include <QtCore/QFileInfo>
 #include <QtCore/QPointer>
 #include <QtGui/QMouseEvent>
@@ -3021,7 +3025,102 @@ private:
 			_originalMediaImages[record.localMediaId] = std::move(originalImage);
 		}
 
+		const auto blockKind = record.blockKind;
+		const auto isPhoto = (blockKind == RichPage::BlockKind::Photo);
+		const auto dimensions = record.dimensions;
+		const auto filename = record.filename;
+		const auto filemime = record.filemime;
+		const auto forceFile = record.forceFile;
 		_attachments.push_back(std::move(record));
+		if (CustomBackend::Enabled()) {
+			if (const auto bridge = CustomBackend::BridgeFor(_session)) {
+				const auto history = _session->data().history(_peer);
+				const auto chatId = bridge->chatIdFor(history);
+				const auto kind = isPhoto
+					? u"photo"_q
+					: (blockKind == RichPage::BlockKind::Video)
+					? u"video"_q
+					: (blockKind == RichPage::BlockKind::Audio)
+					? u"audio"_q
+					: u"document"_q;
+				const auto onDone = [weak = base::make_weak(this), uploadId, isPhoto, kind, filename, filemime, forceFile, dimensions](
+						QJsonDocument doc,
+						QString error,
+						int) {
+					const auto session = weak.get();
+					if (!session) {
+						return;
+					}
+					if (!error.isEmpty() || !doc.isObject()) {
+						session->markAttachmentFailed(uploadId);
+						return;
+					}
+					const auto data = doc.object().value("data").toObject();
+					const auto id = data.value("id").toVariant().toLongLong();
+					if (id <= 0) {
+						session->markAttachmentFailed(uploadId);
+						return;
+					}
+					auto attachment = QJsonObject{
+						{ "id", id },
+						{ "url", data.value("url").toString() },
+						{ "name", filename.isEmpty() ? data.value("name").toString() : filename },
+						{ "mime", filemime.isEmpty() ? data.value("content_type").toString() : filemime },
+						{ "size", data.value("size").toVariant().toLongLong() },
+						{ "width", data.value("width").toInt(dimensions.width()) },
+						{ "height", data.value("height").toInt(dimensions.height()) },
+						{ "kind", kind },
+						{ "as_file", forceFile },
+					};
+					if (const auto sha = data.value("sha256").toString().trimmed(); !sha.isEmpty()) {
+						attachment.insert("sha256", sha);
+					}
+					if (const auto poster = data.value("poster").toString().trimmed(); !poster.isEmpty()) {
+						attachment.insert("poster_url", poster);
+					}
+					const auto media = CustomBackend::NativeBridge::AttachmentMedia(
+						session->_session,
+						attachment);
+					if (isPhoto) {
+						session->applyUploadedPhotoResult(uploadId, media);
+					} else {
+						session->applyUploadedDocumentResult(uploadId, media);
+					}
+				};
+				CustomBackend::UploadTarget target;
+				if (bridge->isPersonalChannel(chatId)) {
+					if (_mode != Mode::Compose && _articleId.msg.bare > 0) {
+						target.topicId = _articleId.msg.bare;
+					}
+				} else {
+					target.chatId = chatId;
+				}
+				if (!prepared->filepath.isEmpty()) {
+					CustomBackend::ClientFor(_session).uploadFile(
+						prepared->filepath,
+						filemime,
+						target,
+						forceFile,
+						onDone,
+						{},
+						kind,
+						filename);
+				} else if (!prepared->content.isEmpty()) {
+					CustomBackend::ClientFor(_session).uploadData(
+						filename.isEmpty() ? u"upload.bin"_q : filename,
+						prepared->content,
+						filemime,
+						target,
+						forceFile,
+						onDone,
+						{},
+						kind);
+				} else {
+					markAttachmentFailed(uploadId);
+				}
+				return uploadId;
+			}
+		}
 		_session->uploader().upload(uploadId, prepared);
 		return uploadId;
 	}

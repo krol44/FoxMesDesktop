@@ -3209,7 +3209,7 @@ std::unique_ptr<Ui::DropdownMenu> MakeAttachBotsMenu(
 	}
 	if (Iv::Editor::CanAuthorRichMessages(&controller->session())
 		&& Data::CanSendAnyOf(peer, ChatRestriction::SendOther, false)
-		&& !CustomBackend::Enabled()) {
+		&& (!CustomBackend::Enabled() || peer->isBroadcast())) {
 		raw->addAction(tr::lng_article_menu_item(tr::now), [=] {
 			const auto action = actionFactory();
 			const auto details = sendMenuDetails();

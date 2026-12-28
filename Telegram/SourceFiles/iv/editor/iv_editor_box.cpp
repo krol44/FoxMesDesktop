@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "iv/editor/iv_editor_box.h"
 
+#include "custom_backend/native_runtime.h"
+
 #include <QtCore/QDir>
 
 #include "base/qt/qt_key_modifiers.h"
@@ -852,29 +854,31 @@ void Toolbar::buildPills() {
 		showListStyleMenu(listStyle);
 	});
 	_listButton = listStyle;
-	const auto tableStyle = addStarPillButton(
-		controls,
-		ToolbarActionId::Table,
-		&st::ivEditorToolbarTableIcon,
-		nullptr,
-		[=] {
-			const auto active = _editor
-				&& _editor->currentTableRangeAtCaret().has_value();
-			return active
-				? tr::lng_article_tooltip_table_style(tr::now)
-				: WithParenShortcut(
-					tr::lng_article_tooltip_table_insert(tr::now),
-					kEditorTableSequence);
+	if (!CustomBackend::Enabled()) {
+		const auto tableStyle = addStarPillButton(
+			controls,
+			ToolbarActionId::Table,
+			&st::ivEditorToolbarTableIcon,
+			nullptr,
+			[=] {
+				const auto active = _editor
+					&& _editor->currentTableRangeAtCaret().has_value();
+				return active
+					? tr::lng_article_tooltip_table_style(tr::now)
+					: WithParenShortcut(
+						tr::lng_article_tooltip_table_insert(tr::now),
+						kEditorTableSequence);
+			});
+		tableStyle->setIsMenuButton(true);
+		tableStyle->setClickedCallback([=] {
+			if (_editor && _editor->currentTableRangeAtCaret()) {
+				showTableStyleMenu(tableStyle);
+			} else {
+				insertType(State::InsertBlockType::Table);
+			}
 		});
-	tableStyle->setIsMenuButton(true);
-	tableStyle->setClickedCallback([=] {
-		if (_editor && _editor->currentTableRangeAtCaret()) {
-			showTableStyleMenu(tableStyle);
-		} else {
-			insertType(State::InsertBlockType::Table);
-		}
-	});
-	_tableButton = tableStyle;
+		_tableButton = tableStyle;
+	}
 	_linkButton = addPillButton(
 		controls,
 		ToolbarActionId::Link,
@@ -907,16 +911,18 @@ void Toolbar::buildPills() {
 			showAttachMenu(attach);
 		});
 	}
-	addStarPillButton(
-		controls,
-		ToolbarActionId::Math,
-		&st::ivEditorToolbarMathIcon,
-		[=] {
-			if (_editor) {
-				_editor->editMathFromToolbar();
-			}
-		},
-		[] { return tr::lng_article_tooltip_formula(tr::now); });
+	if (!CustomBackend::Enabled()) {
+		addStarPillButton(
+			controls,
+			ToolbarActionId::Math,
+			&st::ivEditorToolbarMathIcon,
+			[=] {
+				if (_editor) {
+					_editor->editMathFromToolbar();
+				}
+			},
+			[] { return tr::lng_article_tooltip_formula(tr::now); });
+	}
 
 	_emojiButton = addPillButton(
 		not_null<ToolbarPill*>(_emojiPill.data()),
@@ -937,6 +943,9 @@ void Toolbar::fillHeadingMenu(not_null<Ui::PopupMenu*> menu) {
 		? 0
 		: st::ivEditorStyleMenuPremiumStarSize;
 	for (const auto level : std::array{ 1, 2, 3, 4, 5, 6 }) {
+		if (CustomBackend::Enabled() && level != 2 && level != 3) {
+			continue;
+		}
 		const auto icon = HeadingIcon(level);
 		const auto shortcut = (level == 1)
 			? kEditorHeading1Sequence
@@ -999,13 +1008,15 @@ void Toolbar::fillBlockStyleMenu(not_null<Ui::PopupMenu*> menu) {
 		[=] { insertType(State::InsertBlockType::Blockquote); },
 		&st::ivEditorToolbarBlockquoteIcon,
 		(kind == Kind::Quote && !info.pullquote));
-	Menu::AddActiveColorAction(
-		menu,
-		tr::lng_article_insert_pullquote(tr::now),
-		[=] { insertType(State::InsertBlockType::Pullquote); },
-		&st::ivEditorToolbarPullquoteIcon,
-		(kind == Kind::Quote && info.pullquote),
-		starSize);
+	if (!CustomBackend::Enabled()) {
+		Menu::AddActiveColorAction(
+			menu,
+			tr::lng_article_insert_pullquote(tr::now),
+			[=] { insertType(State::InsertBlockType::Pullquote); },
+			&st::ivEditorToolbarPullquoteIcon,
+			(kind == Kind::Quote && info.pullquote),
+			starSize);
+	}
 	Menu::AddActiveColorAction(
 		menu,
 		WithTabShortcut(
@@ -1014,13 +1025,15 @@ void Toolbar::fillBlockStyleMenu(not_null<Ui::PopupMenu*> menu) {
 		[=] { insertType(State::InsertBlockType::Code); },
 		&st::ivEditorToolbarCodeIcon,
 		(kind == Kind::Code));
-	Menu::AddActiveColorAction(
-		menu,
-		tr::lng_article_insert_footer(tr::now),
-		[=] { insertType(State::InsertBlockType::Footer); },
-		&st::ivEditorToolbarFooterIcon,
-		(kind == Kind::Footer),
-		starSize);
+	if (!CustomBackend::Enabled()) {
+		Menu::AddActiveColorAction(
+			menu,
+			tr::lng_article_insert_footer(tr::now),
+			[=] { insertType(State::InsertBlockType::Footer); },
+			&st::ivEditorToolbarFooterIcon,
+			(kind == Kind::Footer),
+			starSize);
+	}
 	Menu::AddActiveColorAction(
 		menu,
 		tr::lng_article_insert_divider(tr::now),
@@ -1195,7 +1208,7 @@ void Toolbar::fillAttachMenu(not_null<Ui::PopupMenu*> menu) {
 		&st::menuIconFile,
 		false,
 		starSize);
-	if (_requestMap) {
+	if (_requestMap && !CustomBackend::Enabled()) {
 		Menu::AddActiveColorAction(
 			menu,
 			tr::lng_maps_point(tr::now),
@@ -1264,13 +1277,15 @@ void Toolbar::fillListStyleMenu(not_null<Ui::PopupMenu*> menu) {
 				false,
 				starSize);
 		}
-		Menu::AddActiveColorAction(
-			target,
-			tr::lng_article_insert_details(tr::now),
-			[=] { insertType(State::InsertBlockType::Details); },
-			&st::ivEditorToolbarDetailsIcon,
-			false,
-			starSize);
+		if (!CustomBackend::Enabled()) {
+			Menu::AddActiveColorAction(
+				target,
+				tr::lng_article_insert_details(tr::now),
+				[=] { insertType(State::InsertBlockType::Details); },
+				&st::ivEditorToolbarDetailsIcon,
+				false,
+				starSize);
+		}
 	};
 
 	const auto range = _editor
@@ -1377,16 +1392,18 @@ void Toolbar::fillLinkMenu(not_null<Ui::PopupMenu*> menu) {
 		},
 		&st::ivEditorToolbarLinkIcon,
 		false);
-	Menu::AddActiveColorAction(
-		menu,
-		tr::lng_article_insert_button(tr::now),
-		[=] {
-			if (_editor) {
-				_editor->editButtonFromToolbar();
-			}
-		},
-		&st::ivEditorToolbarButtonIcon,
-		false);
+	if (!CustomBackend::Enabled()) {
+		Menu::AddActiveColorAction(
+			menu,
+			tr::lng_article_insert_button(tr::now),
+			[=] {
+				if (_editor) {
+					_editor->editButtonFromToolbar();
+				}
+			},
+			&st::ivEditorToolbarButtonIcon,
+			false);
+	}
 }
 
 void Toolbar::showLinkMenu(not_null<Ui::IconButton*> button) {
@@ -1805,7 +1822,8 @@ void WindowHost::Impl::setupWindow(ShowWindowDescriptor &&descriptor) {
 			}
 		});
 	}
-	if (!base::options::value<bool>(Ui::kOptionHideAiButton)) {
+	if (!CustomBackend::Enabled()
+		&& !base::options::value<bool>(Ui::kOptionHideAiButton)) {
 		const auto session = descriptor.session;
 		_aiPill = object_ptr<ToolbarPill>(
 			_bottom.data(),

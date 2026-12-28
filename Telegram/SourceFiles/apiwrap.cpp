@@ -15,7 +15,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "custom_backend/native_message_actions_adapter.h"
 #include "custom_backend/native_message_data_adapter.h"
 #include "custom_backend/native_shared_media_adapter.h"
-#include "custom_backend/topic_channel_links.h"
 #include "custom_backend/native_send_files_adapter.h"
 #include "custom_backend/native_runtime.h"
 
@@ -968,10 +967,6 @@ QString ApiWrap::exportDirectMessageLink(
 		std::optional<TimeId> videoTimestamp) {
 	Expects(item->history()->peer->isChannel());
 
-	if (const auto site = CustomBackend::TopicChannels::SiteLink(item);
-		!site.isEmpty()) {
-		return site;
-	}
 	const auto itemId = item->fullId();
 	const auto channel = item->history()->peer->asChannel();
 	const auto fallback = [&] {
@@ -5045,6 +5040,13 @@ void ApiWrap::sendRichMessage(
 		SendAction action,
 		ReopenRefused reopenRefused) {
 	Expects(item->history() == action.history);
+
+	if (CustomBackend::Enabled()) {
+		if (const auto bridge = CustomBackend::BridgeFor(_session)) {
+			bridge->sendRichMessage(item, richMessage, action);
+			return;
+		}
+	}
 
 	action.generateLocal = true;
 	sendAction(action);

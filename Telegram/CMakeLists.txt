@@ -203,12 +203,8 @@ PRIVATE
     custom_backend/native_report_adapter.h
     custom_backend/native_community.cpp
     custom_backend/native_community.h
-    custom_backend/native_topic_channels.cpp
-    custom_backend/native_topic_channels.h
-    custom_backend/topic_channel_links.cpp
-    custom_backend/topic_channel_links.h
-    custom_backend/topic_channels_prompt.cpp
-    custom_backend/topic_channels_prompt.h
+    custom_backend/native_rich_message.cpp
+    custom_backend/native_rich_message.h
     custom_backend/appearance_editor.cpp
     custom_backend/appearance_editor.h
     custom_backend/native_appearance_adapter.cpp

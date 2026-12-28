@@ -71,6 +71,7 @@ constexpr auto kAuthKeySize = 256;
 	case State::WaitingInit:
 	case State::WaitingInitAck:
 	case State::Established:
+	case State::Reconnecting:
 	case State::MigrationHangingUp:
 		return true;
 	default:

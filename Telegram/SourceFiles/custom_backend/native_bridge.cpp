@@ -21,9 +21,7 @@
 #include "custom_backend/native_peer_status_adapter.h"
 #include "custom_backend/native_scheduled_adapter.h"
 #include "custom_backend/native_streaming_loader.h"
-#include "custom_backend/native_topic_channels.h"
-#include "custom_backend/topic_channel_links.h"
-#include "custom_backend/topic_channels_prompt.h"
+#include "custom_backend/native_rich_message.h"
 #include "data/components/scheduled_messages.h"
 
 #include "api/api_common.h"
@@ -61,6 +59,7 @@
 #include "history/view/history_view_element.h"
 #include "history/history.h"
 #include "history/history_item.h"
+#include "history/history_item_components.h"
 #include "history/history_item_edition.h"
 #include "history/history_item_helpers.h"
 #include "main/main_account.h"
@@ -435,11 +434,13 @@ void UpdateRemotePhotoImages(
             ? RemoteImage(url, width, height, side, true, &photo->session(), fileUniqueId)
             : ImageWithLocation();
     };
+    const auto largeImg = RemoteImage(url, width, height, kCdnLargeSide, resizable, &photo->session(), fileUniqueId);
+    const auto thumbImg = image(kCdnThumbnailSide);
     photo->updateImages(
         QByteArray(),
         image(kCdnSmallSide),
-        image(kCdnThumbnailSide),
-        RemoteImage(url, width, height, kCdnLargeSide, resizable, &photo->session(), fileUniqueId),
+        thumbImg.location.valid() ? thumbImg : largeImg,
+        largeImg,
         ImageWithLocation(),
         ImageWithLocation(),
         0);
@@ -522,6 +523,13 @@ MTPPhoto AttachmentPhoto(
             .image = image,
             .bytes = fullBytes,
         });
+    }
+    if (thumbs.empty()) {
+        sizes.push_back(MTP_photoSize(
+            MTP_string("m"),
+            MTP_int(std::min(width, 320)),
+            MTP_int(std::min(height, 320)),
+            MTP_int(0)));
     }
     sizes.push_back(MTP_photoSize(
         MTP_string("y"),
@@ -935,16 +943,13 @@ MTPMessageReplyHeader ReplyHeaderFrom(
     using Flag = MTPDmessageReplyHeader::Flag;
     const auto external = message.value("reply_to").toObject();
     if (external.isEmpty() || !externalPeer) {
-        const auto root = message.value("thread_root_id").toVariant().toLongLong();
-        const auto inThread = root > 0 && root <= INT32_MAX && root != replyId;
         return MTP_messageReplyHeader(
-            MTP_flags(Flag::f_reply_to_msg_id
-                | (inThread ? Flag::f_reply_to_top_id : Flag())),
+            MTP_flags(Flag::f_reply_to_msg_id),
             MTP_int(int(replyId)),
             MTPPeer(),
             MTPMessageFwdHeader(),
             MTPMessageMedia(),
-            MTP_int(inThread ? int(root) : 0),
+            MTP_int(0),
             MTP_string(QString()),
             MTPVector<MTPMessageEntity>(),
             MTPint(),
@@ -1486,6 +1491,10 @@ void NativeBridge::ensureUser(const QJsonObject &user, bool contact) {
         if (user.value(u"premium"_q).toBool()) data->addFlags(UserDataFlag::Premium);
         else data->removeFlags(UserDataFlag::Premium);
     }
+    if (const auto personalCh = user.value(u"personal_channel_id"_q).toVariant().toLongLong(); personalCh > 0) {
+        const auto personalMsg = user.value(u"personal_channel_message"_q).toVariant().toLongLong();
+        data->setPersonalChannel(ChannelId(personalCh), MsgId(int32(personalMsg)));
+    }
     EnsureBarSettingsKnown(data);
     if (user.contains("is_contact")) {
         data->setIsContact(user.value("is_contact").toBool() && id != client().meId());
@@ -1704,12 +1713,6 @@ void NativeBridge::applySelfCapabilities(const QJsonObject &user) {
 	_canCreateGroups = user.value("can_create_group").toBool();
 	_canCreateChannels = user.value("can_create_channel").toBool();
 	_canDisableAutoDelete = user.value("can_disable_auto_delete").toBool();
-	_topicChannelsPrompt = false;
-	for (const auto &value : user.value("prompts").toArray()) {
-		if (value.toString() == u"topic-channels"_q) {
-			_topicChannelsPrompt = true;
-		}
-	}
 }
 
 void NativeBridge::refreshSelf() {
@@ -1725,37 +1728,8 @@ void NativeBridge::refreshSelf() {
 		RememberUser(weak->_session, user);
 		weak->ensureUser(user, false);
 		weak->applySelfCapabilities(user);
-		weak->offerTopicChannels();
         Folders::Refresh(weak->_session);
         PeerStatuses::Refresh(weak->_session);
-	});
-}
-
-void NativeBridge::offerTopicChannels() {
-	if (!_topicChannelsPrompt || _topicChannelsPromptOffered) {
-		return;
-	}
-	const auto window = _session->tryResolveWindow();
-	if (!window) {
-		return;
-	}
-	_topicChannelsPromptOffered = true;
-	const auto weak = QPointer<NativeBridge>(this);
-	TopicChannels::OfferChannels(window, [weak] {
-		if (!weak) {
-			return;
-		}
-		weak->_topicChannelsPrompt = false;
-		weak->client().communityRequest(
-			"POST",
-			u"/me/prompts/topic-channels/seen"_q,
-			{},
-			[](QJsonDocument, QString error, int status) {
-				if (!error.isEmpty()) {
-					LOG(("FoxMes: topic channels prompt not marked, "
-						"status %1, %2").arg(status).arg(error));
-				}
-			});
 	});
 }
 
@@ -1964,8 +1938,14 @@ ChannelData *NativeBridge::applyCommunityChat(
     if (chatId <= 0) {
         return nullptr;
     }
+    constexpr auto kPersonalDiscussionShift = qint64(1) << 40;
+    auto withPersonalLink = chat;
+    const auto isPersonal = chat.value("personal_user_id").toVariant().toLongLong() > 0;
+    if (isPersonal && chat.value("type").toString() == u"channel"_q) {
+        withPersonalLink.insert("linked_chat_id", chatId + kPersonalDiscussionShift);
+    }
     const auto me = client().meId();
-    const auto linked = PeerStatuses::Merge(_session, peerFromChannel(ChannelId(chatId)), TopicChannels::WithDiscussion(chat));
+    const auto linked = PeerStatuses::Merge(_session, peerFromChannel(ChannelId(chatId)), withPersonalLink);
     const auto channel = _session->data().processChat(
         Community::Channel(linked, me, member))->asChannel();
     if (!channel) {
@@ -1973,8 +1953,17 @@ ChannelData *NativeBridge::applyCommunityChat(
     }
     PeerStatuses::Apply(_session, channel, linked);
     _communityChats[chatId] = linked;
-    if (TopicChannels::IsTopicChannel(linked)) {
-        applyCommunityChat(TopicChannels::DiscussionChat(linked), false);
+    if (isPersonal && chat.value("type").toString() == u"channel"_q) {
+        auto discussion = QJsonObject{
+            { "id", chatId + kPersonalDiscussionShift },
+            { "type", u"group"_q },
+            { "title", linked.value("title") },
+            { "owner_id", linked.value("owner_id") },
+            { "photo_url", linked.value("photo_url") },
+            { "linked_chat_id", chatId },
+            { "discussion_of", chatId },
+        };
+        applyCommunityChat(discussion, false);
     }
     const auto full = Community::ChannelFull(
         _session,
@@ -1991,8 +1980,8 @@ ChannelData *NativeBridge::applyCommunityChat(
         chat.value("photo_video_start_ts").toDouble());
     EnsureBarSettingsKnown(channel);
     if (!member
-        && (TopicChannels::IsTopicChannel(linked)
-            || !linked.value("username").toString().isEmpty())
+        && (!linked.value("username").toString().isEmpty()
+            || linked.value("personal_user_id").toVariant().toLongLong() > 0)
         && !_bottomLoadedChats.contains(chatId)) {
         const auto history = _session->data().history(channel);
         if (history->loadedAtBottom()) {
@@ -2021,11 +2010,17 @@ ChannelData *NativeBridge::applyCommunitySearchResult(
             return channel;
         }
     }
+    constexpr auto kPersonalDiscussionShift = qint64(1) << 40;
+    auto withPersonalLink = chat;
+    const auto isPersonal = chat.value("personal_user_id").toVariant().toLongLong() > 0;
+    if (isPersonal && chat.value("type").toString() == u"channel"_q) {
+        withPersonalLink.insert("linked_chat_id", chatId + kPersonalDiscussionShift);
+    }
     const auto me = client().meId();
     const auto linked = PeerStatuses::Merge(
         _session,
         peerFromChannel(ChannelId(chatId)),
-        TopicChannels::WithDiscussion(chat));
+        withPersonalLink);
     const auto channel = _session->data().processChat(
         Community::Channel(linked, me, member))->asChannel();
     if (!channel) {
@@ -2035,12 +2030,24 @@ ChannelData *NativeBridge::applyCommunitySearchResult(
     auto cached = linked;
     cached.insert(u"_partial"_q, true);
     _communityChats[chatId] = cached;
-    if (TopicChannels::IsTopicChannel(linked)) {
-        const auto discussion = TopicChannels::DiscussionChat(linked);
-        const auto discussionId = discussion.value("id").toVariant().toLongLong();
-        if (!_communityChats.contains(discussionId)) {
-            applyCommunityChat(discussion, false);
-        }
+    if (isPersonal && chat.value("type").toString() == u"channel"_q) {
+        auto discussion = QJsonObject{
+            { "id", chatId + kPersonalDiscussionShift },
+            { "type", u"group"_q },
+            { "title", linked.value("title") },
+            { "owner_id", linked.value("owner_id") },
+            { "photo_url", linked.value("photo_url") },
+            { "linked_chat_id", chatId },
+            { "discussion_of", chatId },
+        };
+        applyCommunityChat(discussion, false);
+        const auto full = Community::ChannelFull(
+            _session,
+            linked,
+            me,
+            communityNotifySettings(chatId, linked),
+            AutoDeletePeriod(channel, linked));
+        Data::ApplyChannelUpdate(channel, full.c_channelFull());
     }
     applyCommunityPhoto(
         channel,
@@ -2050,8 +2057,8 @@ ChannelData *NativeBridge::applyCommunitySearchResult(
         chat.value("photo_video_start_ts").toDouble());
     EnsureBarSettingsKnown(channel);
     if (!member
-        && (TopicChannels::IsTopicChannel(linked)
-            || !linked.value("username").toString().isEmpty())
+        && (!linked.value("username").toString().isEmpty()
+            || linked.value("personal_user_id").toVariant().toLongLong() > 0)
         && !_bottomLoadedChats.contains(chatId)) {
         const auto history = _session->data().history(channel);
         if (history->loadedAtBottom()) {
@@ -2300,6 +2307,10 @@ QJsonObject NativeBridge::communityChat(qint64 chatId) const {
     return (i != _communityChats.end()) ? i->second : QJsonObject();
 }
 
+bool NativeBridge::isPersonalChannel(qint64 chatId) const {
+    return communityChat(chatId).value("personal_user_id").toInt() > 0;
+}
+
 MTPPeerNotifySettings NativeBridge::communityNotifySettings(
         qint64 chatId,
         const QJsonObject &chat) const {
@@ -2440,9 +2451,7 @@ void NativeBridge::applyChatHistoryTtlResult(
     if (const auto it = _communityChats.find(chatId); it != _communityChats.end()) {
         it->second.insert("ttl_period", int(ttlPeriod));
     }
-    const auto effective = (peer->isSelf() || TopicChannels::IsTopicChannelPeer(peer))
-        ? TimeId(0)
-        : ttlPeriod;
+    const auto effective = peer->isSelf() ? TimeId(0) : ttlPeriod;
     peer->setMessagesTTL(effective);
     if (!message.isEmpty()) {
         if (const auto history = _session->data().historyLoaded(peer->id)) {
@@ -2791,7 +2800,6 @@ void NativeBridge::trackWindow(Window::SessionController *controller) {
 		}
 	});
 	updatePresence();
-	offerTopicChannels();
 }
 
 void NativeBridge::updatePresence() {
@@ -2883,8 +2891,8 @@ void NativeBridge::removeChat(qint64 chatId) {
     _bottomLoadedChats.erase(chatId);
     const auto preview = _communityChats.find(chatId);
     const auto keepPreview = (preview != _communityChats.end())
-        && (TopicChannels::IsTopicChannel(preview->second)
-            || !preview->second.value("username").toString().isEmpty());
+        && (!preview->second.value("username").toString().isEmpty()
+            || preview->second.value("personal_user_id").toVariant().toLongLong() > 0);
     const auto previewChat = keepPreview ? preview->second : QJsonObject();
     _communityChats.erase(chatId);
     if (const auto history = _session->data().historyLoaded(peerId)) {
@@ -2911,9 +2919,9 @@ qint64 NativeBridge::historyChatIdFor(History *history) const {
     }
     const auto chatId = qint64(peerToChannel(channel->id).bare);
     const auto chat = communityChat(chatId);
-    return (TopicChannels::IsTopicChannel(chat)
-        || !channel->username().isEmpty()
-        || !chat.value("username").toString().isEmpty())
+    return (!channel->username().isEmpty()
+        || !chat.value("username").toString().isEmpty()
+        || chat.value("personal_user_id").toVariant().toLongLong() > 0)
         ? chatId
         : 0;
 }
@@ -3067,7 +3075,9 @@ std::optional<NativeBridge::PreparedMessage> NativeBridge::prepareMessage(
     const auto senderObject = message.value("sender").toObject();
     if (!senderObject.isEmpty()) ensureUser(senderObject, true);
     const auto senderId = message.value("sender_id").toVariant().toLongLong();
-    if (senderId <= 0 && !history->peer->isBroadcast()) return std::nullopt;
+    constexpr auto kPersonalDiscussionShift = qint64(1) << 40;
+    const auto isDiscussionRoot = (chatId > kPersonalDiscussionShift) && (senderId <= 0);
+    if (senderId <= 0 && !history->peer->isBroadcast() && !isDiscussionRoot) return std::nullopt;
 
     if (const auto call = message.value("call"); call.isObject()) {
         return prepareCallMessage(
@@ -3128,16 +3138,27 @@ std::optional<NativeBridge::PreparedMessage> NativeBridge::prepareMessage(
     }
     auto richMessage = MTPRichMessage();
     if (const auto article = message.value("article"); article.isObject()) {
-        richMessage = TopicChannels::RichMessage(_session, article.toObject());
+        richMessage = RichMessage::Build(_session, article.toObject());
         mtpFlags |= Flag::f_rich_message;
     }
-    TopicChannels::RememberSiteLink(
-        _session,
-        FullMsgId(history->peer->id, MsgId(messageId)),
-        message.value("site_url").toString());
     auto replies = MTPMessageReplies();
     if (const auto value = message.value("replies"); value.isObject()) {
-        replies = TopicChannels::Replies(value.toObject(), chatId);
+        constexpr auto kPersonalDiscussionShift = qint64(1) << 40;
+        const auto obj = value.toObject();
+        using RFlag = MTPDmessageReplies::Flag;
+        const auto maxId = obj.value("max_id").toInt();
+        const auto readMaxId = obj.value("read_max_id").toInt();
+        auto rflags = RFlag::f_comments | RFlag::f_channel_id | RFlag();
+        if (maxId > 0) rflags |= RFlag::f_max_id;
+        if (readMaxId > 0) rflags |= RFlag::f_read_max_id;
+        replies = MTP_messageReplies(
+            MTP_flags(rflags),
+            MTP_int(obj.value("count").toInt()),
+            MTP_int(0),
+            MTPVector<MTPPeer>(),
+            MTP_long(chatId + kPersonalDiscussionShift),
+            MTP_int(maxId),
+            MTP_int(readMaxId));
         mtpFlags |= Flag::f_replies;
     }
 
@@ -3201,7 +3222,10 @@ std::optional<NativeBridge::PreparedMessage> NativeBridge::prepareMessage(
         mtpFlags |= Flag::f_grouped_id;
     }
 
-    const auto attachments = message.value("attachments").toArray();
+    const auto hasRichMessage = ((mtpFlags & Flag::f_rich_message) != 0);
+    const auto attachments = hasRichMessage
+        ? QJsonArray()
+        : message.value("attachments").toArray();
     if (attachments.size() > 1) {
         LOG(("FoxMes: message %1 in chat %2 has %3 attachments, only the "
             "first one is rendered"
@@ -3214,7 +3238,9 @@ std::optional<NativeBridge::PreparedMessage> NativeBridge::prepareMessage(
     const auto attachment = attachments.isEmpty()
         ? QJsonObject()
         : attachments.at(0).toObject();
-    const auto webPage = message.value("web_page").toObject();
+    const auto webPage = hasRichMessage
+        ? QJsonObject()
+        : message.value("web_page").toObject();
     auto media = (!ephemeral.isEmpty() && attachment.isEmpty())
         ? EphemeralExpiredMedia(ephemeral, ephemeralTtl)
         : attachment.isEmpty()
@@ -3256,7 +3282,9 @@ std::optional<NativeBridge::PreparedMessage> NativeBridge::prepareMessage(
     const auto createdAt = reminder
         ? Scheduled::DeliveryDate(message)
         : unixTime(message.value("created_at").toString());
-    auto fromId = MTP_peerUser(MTP_long(senderId));
+    auto fromId = isDiscussionRoot
+        ? MTP_peerChannel(MTP_long(chatId - kPersonalDiscussionShift))
+        : MTP_peerUser(MTP_long(senderId));
     auto postAuthor = MTPstring();
     auto views = MTPint();
     if (const auto channel = history->peer->asBroadcast()) {
@@ -3303,7 +3331,7 @@ std::optional<NativeBridge::PreparedMessage> NativeBridge::prepareMessage(
         MTPPeer(),
         replyHeader,
         MTP_int(createdAt),
-        MTP_string(renderMessageText(message)),
+        MTP_string(hasRichMessage ? QString() : renderMessageText(message)),
         media ? *media : MTP_messageMediaEmpty(),
         MTPReplyMarkup(),
         std::move(entities),
@@ -3350,32 +3378,6 @@ std::optional<MTPMessage> NativeBridge::prepareAnswerMessage(
     return prepared
         ? std::make_optional(std::move(prepared->mtp))
         : std::nullopt;
-}
-
-HistoryItem *NativeBridge::applyThreadMessage(
-        History *history,
-        const QJsonObject &message,
-        NewMessageType type) {
-    auto prepared = history ? prepareMessage(history, message) : std::nullopt;
-    if (!prepared || prepared->mtp.type() != mtpc_message) {
-        return nullptr;
-    }
-    if (const auto existing = _session->data().message(
-            history->peer,
-            prepared->messageId)) {
-        existing->applyEdition(HistoryMessageEdition(
-            _session,
-            prepared->mtp.c_message()));
-        applyMessagePayloadState(existing, message);
-        return existing;
-    }
-    const auto item = history->addNewMessage(
-        prepared->messageId,
-        prepared->mtp,
-        MessageFlags(),
-        type);
-    applyMessagePayloadState(item, message);
-    return item;
 }
 
 std::optional<NativeBridge::PreparedMessage> NativeBridge::prepareServiceMessage(
@@ -4258,15 +4260,49 @@ void NativeBridge::sendMessage(
     TextUtilities::PrepareForSending(
         prepared,
         Ui::ItemTextOptions(message.action.history, _session->user()).flags);
-    if (TopicChannels::IsDiscussionPeer(message.action.history->peer)) {
-        TextUtilities::Trim(prepared);
-        sendComment(
-            message.action.history,
-            prepared,
-            replyTo,
-            message.action.replyTo.topicRootId,
-            localMessageId);
-        return;
+    constexpr auto kPersonalDiscussionShift = qint64(1) << 40;
+    const auto discussionChatId = historyChatIdFor(message.action.history);
+    if (discussionChatId > kPersonalDiscussionShift) {
+        const auto channelId = discussionChatId - kPersonalDiscussionShift;
+        const auto rootBare = message.action.replyTo.topicRootId.bare;
+        const auto postId = (rootBare > 1 && (rootBare % 2 == 1)) ? ((rootBare - 1) / 2) : rootBare;
+        if (postId > 0) {
+            auto payload = QJsonObject{
+                { "text", prepared.text },
+                { "entities", entitiesToJson(prepared.entities, prepared.text, message.webPage) },
+                { "operation_id", QUuid::createUuid().toString(QUuid::WithoutBraces) },
+            };
+            if (replyTo.messageId > 0 && replyTo.messageId != rootBare) {
+                payload.insert("reply_to_id", replyTo.messageId);
+            }
+            const auto history = message.action.history.get();
+            if (message.action.clearDraft) {
+                history->clearLocalDraft(
+                    message.action.replyTo.topicRootId,
+                    message.action.replyTo.monoforumPeerId);
+            }
+            const auto weak = QPointer<NativeBridge>(this);
+            client().communityRequest(
+                "POST",
+                u"/chats/%1/posts/%2/comments"_q.arg(channelId).arg(postId),
+                payload,
+                [weak, history, discussionChatId](QJsonDocument doc, QString error, int) {
+                    if (!weak || !error.isEmpty() || !doc.isObject()) {
+                        return;
+                    }
+                    const auto obj = doc.object();
+                    for (const auto &entry : obj.value("users").toArray()) {
+                        weak->ensureUser(entry.toObject(), false);
+                    }
+                    auto msg = obj.value("message").toObject();
+                    if (!msg.isEmpty()) {
+                        msg.insert("chat_id", discussionChatId);
+                        weak->applyMessage(history, msg, true, NewMessageType::Unread);
+                        weak->_session->data().sendHistoryChangeNotifications();
+                    }
+                });
+            return;
+        }
     }
     const auto options = SendOptionsFrom(message.action.options);
     if (options.scheduled()) {
@@ -4393,16 +4429,6 @@ void NativeBridge::sendText(
     const auto trimmed = prepared.text;
     const auto trimmedEntities = prepared.entities;
     if (!history || trimmed.isEmpty()) return;
-    if (TopicChannels::IsDiscussionPeer(history->peer)) {
-        sendComment(
-            history,
-            prepared,
-            replyTo,
-            draftTopicRootId,
-            localMessageId,
-            reuseClientNonce);
-        return;
-    }
     const auto item = createPendingTextMessage(
         history,
         trimmed,
@@ -4534,58 +4560,6 @@ void NativeBridge::sendSticker(
         MTPPhoto(),
         MTPint(),
         MTPint());
-    if (TopicChannels::IsDiscussionPeer(history->peer)) {
-        const auto author = LocalMessageAuthor(history);
-        auto flags = author.flags;
-        if (replyTo) {
-            flags |= MessageFlag::HasReplyInfo;
-        }
-        const auto item = history->addNewLocalMessage({
-            .id = _session->data().nextLocalMessageId(),
-            .flags = flags,
-            .from = author.from,
-            .replyTo = ReplyToFromServerId(history, replyTo),
-            .date = base::unixtime::now(),
-            .postAuthor = author.postAuthor,
-        }, TextWithEntities(), media).get();
-        if (!item) {
-            return;
-        }
-        const auto clientNonce = reuseClientNonce.isEmpty()
-            ? QUuid::createUuid().toString(QUuid::WithoutBraces)
-            : reuseClientNonce;
-        rememberPendingSend(
-            item,
-            clientNonce,
-            replyTo,
-            QString(),
-            {},
-            {},
-            TextWithEntities(),
-            {},
-            {},
-            false,
-            MsgId(),
-            PeerId());
-        _pendingSends[item->id.bare].sticker = sticker;
-        _pendingSends[item->id.bare].sendOptions = options;
-        _pendingSends[item->id.bare].committing = true;
-        _session->data().sendHistoryChangeNotifications();
-        const auto localId = item->id.bare;
-        TopicChannels::PostThreadComment(
-            this,
-            history,
-            MsgId(replyTo.messageId),
-            replyTo.topicRootId,
-            QJsonObject{ { "sticker_id", qint64(sticker.id) } },
-            clientNonce,
-            [weak, history, localId](TopicChannels::PostedComment posted) {
-                if (weak) {
-                    weak->finishCommentSend(history, { localId }, posted);
-                }
-            });
-        return;
-    }
     if (options.scheduled()) {
         const auto raw = history;
         const auto nonce = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -4827,7 +4801,6 @@ void NativeBridge::sendFiles(
     if (!history || files.empty()) return;
     auto trimmedCaption = caption;
     TextUtilities::Trim(trimmedCaption);
-    const auto discussion = TopicChannels::IsDiscussionPeer(history->peer);
     const auto groupedId = (files.size() > 1)
         ? base::RandomValue<uint64>()
         : uint64(0);
@@ -4943,7 +4916,7 @@ void NativeBridge::sendFiles(
                 if (localId) weak->failPendingSend(localId, status);
             }
         };
-        if (chatId <= 0 && target.topicId <= 0) {
+        if (chatId <= 0) {
             LOG(("NativeBridge: file send has no chat id"));
             failAll(kSendNoStatus);
             return;
@@ -4999,33 +4972,6 @@ void NativeBridge::sendFiles(
                                 MTP_vector<MTPChat>(),
                                 MTP_int(base::unixtime::now()),
                                 MTP_int(0)));
-                        });
-                    return;
-                }
-                if (target.topicId > 0) {
-                    auto body = TopicChannels::CommentBody(
-                        weak.data(),
-                        history,
-                        trimmedCaption);
-                    auto attachments = QJsonArray();
-                    for (const auto id : *ids) {
-                        attachments.push_back(id);
-                    }
-                    body.insert("attachment_ids", attachments);
-                    body.insert("force_file", forceFile);
-                    body.insert("attachment_posters", AttachmentPostersJson(*posters));
-                    body.insert("attachment_meta", AttachmentMetaJson(*meta));
-                    TopicChannels::PostThreadComment(
-                        weak.data(),
-                        history,
-                        MsgId(replyTo.messageId),
-                        replyTo.topicRootId,
-                        std::move(body),
-                        nonces.front(),
-                        [weak, history, localIds](TopicChannels::PostedComment posted) {
-                            if (weak) {
-                                weak->finishCommentSend(history, localIds, posted);
-                            }
                         });
                     return;
                 }
@@ -5161,11 +5107,14 @@ void NativeBridge::sendFiles(
                     (*next)();
                     return;
                 }
+                const auto fileUploadTarget = weak->isPersonalChannel(target.chatId)
+                    ? UploadTarget{}
+                    : target;
                 chain->currentCancel = weak->client().uploadData(
                     u"cover.jpg"_q,
                     file.cover,
                     u"image/jpeg"_q,
-                    target,
+                    fileUploadTarget,
                     false,
                     [weak, next, posters, id, chain](
                             QJsonDocument doc,
@@ -5220,21 +5169,27 @@ void NativeBridge::sendFiles(
                     ? file.prepared->transcodedTempPath
                     : file.path;
                 if (!path.isEmpty()) {
+                    const auto fileUploadTarget = weak->isPersonalChannel(target.chatId)
+                        ? UploadTarget{}
+                        : target;
                     chain->currentCancel = weak->client().uploadFile(
                         path,
                         file.mime,
-                        target,
+                        fileUploadTarget,
                         file.forceFile,
                         uploaded,
                         onProgress,
                         file.kind,
                         file.displayName);
                 } else if (!file.content.isEmpty()) {
+                    const auto fileUploadTarget = weak->isPersonalChannel(target.chatId)
+                        ? UploadTarget{}
+                        : target;
                     chain->currentCancel = weak->client().uploadData(
                         file.displayName.isEmpty() ? u"upload.bin"_q : file.displayName,
                         file.content,
                         file.mime,
-                        target,
+                        fileUploadTarget,
                         file.forceFile,
                         uploaded,
                         onProgress,
@@ -5323,116 +5278,9 @@ void NativeBridge::sendFiles(
         };
         (*next)();
     };
-    if (discussion) {
-        upload(UploadTarget{
-            .topicId = TopicChannels::UploadTopicOf(
-                history,
-                MsgId(replyTo.messageId),
-                replyTo.topicRootId),
-        });
-    } else {
-        ensureChat(history, [upload = std::move(upload)](qint64 chatId) mutable {
-            upload(UploadTarget{ .chatId = chatId });
-        });
-    }
-}
-
-void NativeBridge::sendComment(
-        History *history,
-        const TextWithEntities &text,
-        ReplyTarget replyTo,
-        MsgId rootId,
-        std::optional<MsgId> localMessageId,
-        const QString &reuseClientNonce) {
-    if (!history || text.text.isEmpty()) {
-        return;
-    }
-    if (!replyTo && rootId) {
-        replyTo.messageId = rootId.bare;
-    }
-    const auto item = createPendingTextMessage(
-        history,
-        text.text,
-        text.entities,
-        replyTo,
-        localMessageId
-            ? *localMessageId
-            : _session->data().nextLocalMessageId());
-    if (!item) {
-        return;
-    }
-    const auto nonce = reuseClientNonce.isEmpty()
-        ? QUuid::createUuid().toString(QUuid::WithoutBraces)
-        : reuseClientNonce;
-    rememberPendingSend(
-        item,
-        nonce,
-        replyTo,
-        text.text,
-        text.entities,
-        Data::WebPageDraft(),
-        TextWithEntities(),
-        {});
-    const auto localId = item->id.bare;
-    _pendingSends[localId].committing = true;
-    _session->data().sendHistoryChangeNotifications();
-    const auto weak = QPointer<NativeBridge>(this);
-    TopicChannels::PostThreadComment(
-        this,
-        history,
-        MsgId(replyTo.messageId),
-        rootId,
-        TopicChannels::CommentBody(this, history, text),
-        nonce,
-        [weak, history, localId](TopicChannels::PostedComment posted) {
-            if (weak) {
-                weak->finishCommentSend(history, { localId }, posted);
-            }
-        });
-}
-
-void NativeBridge::finishCommentSend(
-        History *history,
-        const std::vector<qint64> &localIds,
-        const TopicChannels::PostedComment &posted) {
-    bool cancelled = false;
-    for (const auto localId : localIds) {
-        if (const auto i = _pendingSends.find(localId)
-            ; i != _pendingSends.end() && i->second.cancelledAfterCommit) {
-            cancelled = true;
-            break;
-        }
-    }
-    if (posted.error.isEmpty()) {
-        for (const auto localId : localIds) {
-            clearPendingSend(localId);
-        }
-        dropOptimisticItems(history, localIds);
-        if (history) {
-            if (cancelled) {
-                TopicChannels::DeletePostedComment(this, history, posted);
-            } else {
-                TopicChannels::ApplyPostedComment(this, history, posted);
-            }
-        }
-    } else if (cancelled) {
-        for (const auto localId : localIds) {
-            finishPendingDraftSave(localId, base::unixtime::now());
-            clearPendingSend(localId);
-        }
-        dropOptimisticItems(history, localIds);
-    } else {
-        if (!SendMayBeRetried(posted.status) && history) {
-            ShowSettingsToast(
-                _session,
-                history->peer,
-                TopicChannels::FailureText(posted.error));
-        }
-        for (const auto localId : localIds) {
-            failPendingSend(localId, posted.status);
-        }
-    }
-    _session->data().sendHistoryChangeNotifications();
+    ensureChat(history, [upload = std::move(upload)](qint64 chatId) mutable {
+        upload(UploadTarget{ .chatId = chatId });
+    });
 }
 
 void NativeBridge::cancelSend(HistoryItem *item) {
@@ -5659,10 +5507,6 @@ void NativeBridge::editText(
         if (done) done(u"MESSAGE_EMPTY"_q);
         return;
     }
-    if (TopicChannels::IsDiscussionPeer(item->history()->peer)) {
-        TopicChannels::EditComment(this, item, edited, std::move(done));
-        return;
-    }
     const auto history = item->history().get();
     const auto messageId = item->id.bare;
     if (!_pendingEdits.emplace(messageId).second) {
@@ -5684,7 +5528,41 @@ void NativeBridge::editText(
         return;
     }
     const auto weak = QPointer<NativeBridge>(this);
-    const auto chatId = chatIdFor(history);
+    const auto chatId = historyChatIdFor(history);
+    constexpr auto kPersonalDiscussionShift = qint64(1) << 40;
+    if (chatId > kPersonalDiscussionShift) {
+        const auto channelId = chatId - kPersonalDiscussionShift;
+        const auto rootBare = item->replyToTop().bare;
+        const auto postId = (rootBare > 1 && (rootBare % 2 == 1)) ? ((rootBare - 1) / 2) : rootBare;
+        if (postId > 0) {
+            const auto payload = QJsonObject{
+                { "text", edited.text },
+                { "entities", entitiesToJson(edited.entities, edited.text, webPage) },
+            };
+            client().communityRequest(
+                "PATCH",
+                u"/chats/%1/posts/%2/comments/%3"_q.arg(channelId).arg(postId).arg(messageId),
+                payload,
+                [weak, history, chatId, messageId, done = std::move(done)](QJsonDocument doc, QString error, int) mutable {
+                    if (!weak) return;
+                    weak->_pendingEdits.erase(messageId);
+                    if (error.isEmpty() && doc.isObject()) {
+                        const auto obj = doc.object();
+                        for (const auto &entry : obj.value("users").toArray()) {
+                            weak->ensureUser(entry.toObject(), false);
+                        }
+                        auto msg = obj.value("message").toObject();
+                        if (!msg.isEmpty()) {
+                            msg.insert("chat_id", chatId);
+                            weak->applyMessage(history, msg, true);
+                            weak->_session->data().sendHistoryChangeNotifications();
+                        }
+                    }
+                    if (done) done(std::move(error));
+                });
+            return;
+        }
+    }
     const auto revision = [&] {
         const auto i = _messageRevisions.find(SeenKey(chatId, messageId));
         return (i == _messageRevisions.end()) ? qint64(1) : i->second;
@@ -5708,6 +5586,84 @@ void NativeBridge::editText(
             error = u"MESSAGE_REVISION_CONFLICT"_q;
         }
         if (done) done(std::move(error));
+    }, chatId);
+}
+
+void NativeBridge::sendRichMessage(
+        not_null<HistoryItem*> item,
+        const MTPInputRichMessage &richMessage,
+        const Api::SendAction &action) {
+    const auto history = item->history().get();
+    const auto localId = item->id.bare;
+    auto chatId = historyChatIdFor(history);
+    if (chatId <= 0 && history && history->peer->isChannel()) {
+        chatId = qint64(peerToChannel(history->peer->id).bare);
+    }
+    if (!history || chatId <= 0) {
+        dropOptimisticItems(history, { localId });
+        return;
+    }
+    const auto article = RichMessage::ToJson(richMessage);
+    const auto silent = action.options.silent.value_or(false);
+    const auto clearDraft = action.clearDraft;
+    const auto topicRootId = action.replyTo.topicRootId;
+    const auto monoforumPeerId = action.replyTo.monoforumPeerId;
+    const auto weak = QPointer<NativeBridge>(this);
+    client().sendRichMessage(chatId, article, silent, [weak, history, chatId, localId, clearDraft, topicRootId, monoforumPeerId](
+            QJsonDocument doc,
+            QString error,
+            int status) {
+        if (!weak || !history) return;
+        weak->dropOptimisticItems(history, { localId });
+        if (error.isEmpty() && doc.isObject()) {
+            if (clearDraft) {
+                history->clearLocalDraft(topicRootId, monoforumPeerId);
+                history->clearCloudDraft(topicRootId, monoforumPeerId);
+            }
+            weak->applyMessage(history, doc.object(), true, NewMessageType::Unread);
+            weak->_session->data().sendHistoryChangeNotifications();
+            weak->reloadChats();
+        } else {
+            const auto serverMsg = doc.isObject()
+                ? doc.object().value("error").toString()
+                : QString();
+            LOG(("FoxMes: sendRichMessage failed for chat %1: status %2, error %3, server %4"
+                ).arg(chatId).arg(status).arg(error).arg(serverMsg));
+            ShowSettingsToast(
+                weak->_session,
+                history->peer,
+                !serverMsg.isEmpty() ? serverMsg : (!error.isEmpty() ? error : u"Failed to send"_q));
+        }
+    });
+}
+
+void NativeBridge::editRichMessage(
+        not_null<HistoryItem*> item,
+        const MTPInputRichMessage &richMessage,
+        std::function<void(QString)> done) {
+    const auto history = item->history().get();
+    const auto messageId = item->id.bare;
+    const auto chatId = historyChatIdFor(history);
+    if (!history || chatId <= 0 || messageId <= 0) {
+        if (done) done(u"MESSAGE_ID_INVALID"_q);
+        return;
+    }
+    const auto revision = [&] {
+        const auto i = _messageRevisions.find(SeenKey(chatId, messageId));
+        return (i == _messageRevisions.end()) ? qint64(1) : i->second;
+    }();
+    const auto article = RichMessage::ToJson(richMessage);
+    const auto weak = QPointer<NativeBridge>(this);
+    client().editRichMessage(chatId, messageId, article, revision, [weak, history, done = std::move(done)](
+            QJsonDocument doc,
+            QString error,
+            int) mutable {
+        if (!weak) return;
+        if (error.isEmpty() && doc.isObject()) {
+            weak->applyMessage(history, doc.object(), true);
+            weak->_session->data().sendHistoryChangeNotifications();
+        }
+        if (done) done(std::move(error));
     });
 }
 
@@ -5725,10 +5681,6 @@ void NativeBridge::deleteMessages(
         finish();
         return;
     }
-    if (TopicChannels::IsDiscussionPeer(history->peer)) {
-        TopicChannels::DeleteComments(this, history, ids, finish);
-        return;
-    }
     const auto chatId = chatIdFor(history);
     if (chatId <= 0) {
         finish();
@@ -5740,6 +5692,52 @@ void NativeBridge::deleteMessages(
     }
     if (messageIds.isEmpty()) {
         finish();
+        return;
+    }
+    constexpr auto kPersonalDiscussionShift = qint64(1) << 40;
+    if (chatId > kPersonalDiscussionShift) {
+        const auto channelId = chatId - kPersonalDiscussionShift;
+        auto targets = std::vector<std::pair<qint64, qint64>>();
+        for (const auto messageId : messageIds) {
+            qint64 postId = 0;
+            if (const auto item = _session->data().message(history->peer, MsgId(int32(messageId)))) {
+                const auto rootBare = item->replyToTop().bare;
+                postId = (rootBare > 1 && (rootBare % 2 == 1)) ? ((rootBare - 1) / 2) : rootBare;
+            }
+            targets.emplace_back(messageId, postId);
+        }
+        const auto remaining = std::make_shared<int>(int(targets.size()));
+        const auto weak = QPointer<NativeBridge>(this);
+        for (const auto &[commentId, postId] : targets) {
+            if (postId <= 0) {
+                _pendingDeletes.erase(commentId);
+                if (--(*remaining) == 0) finish();
+                continue;
+            }
+            client().communityRequest(
+                "DELETE",
+                u"/chats/%1/posts/%2/comments/%3"_q.arg(channelId).arg(postId).arg(commentId),
+                {},
+                [weak, history, chatId, commentId, remaining, finish](QJsonDocument doc, QString error, int) {
+                    if (weak) {
+                        weak->_pendingDeletes.erase(commentId);
+                        if (error.isEmpty() && doc.isObject()) {
+                            const auto obj = doc.object();
+                            if (obj.value("deleted").toBool(true)) {
+                                weak->removeMessageFrom(history, chatId, commentId);
+                            } else {
+                                auto msg = obj.value("message").toObject();
+                                if (!msg.isEmpty()) {
+                                    msg.insert("chat_id", chatId);
+                                    weak->applyMessage(history, msg, true);
+                                    weak->_session->data().sendHistoryChangeNotifications();
+                                }
+                            }
+                        }
+                    }
+                    if (--(*remaining) == 0) finish();
+                });
+        }
         return;
     }
     for (const auto messageId : messageIds) {
@@ -6565,10 +6563,6 @@ void NativeBridge::setReactions(
         HistoryItem *item,
         const std::vector<DocumentId> &emojiIds) {
     if (!item || item->id.bare <= 0) return;
-    if (TopicChannels::IsDiscussionPeer(item->history()->peer)) {
-        TopicChannels::SetCommentReactions(this, item, emojiIds);
-        return;
-    }
     const auto history = item->history().get();
     const auto messageId = item->id.bare;
     auto &state = _reactionReplace[messageId];
@@ -6591,6 +6585,49 @@ void NativeBridge::dispatchReactionReplace(History *history, qint64 messageId) {
     state.inFlight = true;
     const auto sent = state.desired;
     const auto weak = QPointer<NativeBridge>(this);
+    const auto chatId = historyChatIdFor(history);
+    constexpr auto kPersonalDiscussionShift = qint64(1) << 40;
+    if (chatId > kPersonalDiscussionShift) {
+        const auto channelId = chatId - kPersonalDiscussionShift;
+        qint64 postId = 0;
+        if (const auto existing = _session->data().message(history->peer, MsgId(int32(messageId)))) {
+            const auto rootBare = existing->replyToTop().bare;
+            postId = (rootBare > 1 && (rootBare % 2 == 1)) ? ((rootBare - 1) / 2) : rootBare;
+        }
+        if (postId > 0) {
+            auto arr = QJsonArray();
+            for (const auto emojiId : sent) {
+                arr.push_back(qint64(emojiId));
+            }
+            client().communityRequest(
+                "PUT",
+                u"/chats/%1/posts/%2/comments/%3/reactions"_q.arg(channelId).arg(postId).arg(messageId),
+                QJsonObject{ { "reactions", arr } },
+                [weak, history, chatId, messageId, sent](QJsonDocument doc, QString error, int) {
+                    if (!weak) return;
+                    const auto reactionIt = weak->_reactionReplace.find(messageId);
+                    if (reactionIt == weak->_reactionReplace.end()) return;
+                    reactionIt->second.inFlight = false;
+                    if (error.isEmpty() && doc.isObject()) {
+                        auto msg = doc.object().value("message").toObject();
+                        if (!msg.isEmpty()) {
+                            msg.insert("chat_id", chatId);
+                            if (const auto existing = weak->_session->data().message(
+                                    history->peer,
+                                    MsgId(int32(messageId)))) {
+                                weak->applyMessagePayloadState(existing, msg);
+                                weak->_session->data().sendHistoryChangeNotifications();
+                            }
+                        }
+                    }
+                    if (weak->_reactionReplace.contains(messageId)
+                            && weak->_reactionReplace[messageId].desired != sent) {
+                        weak->dispatchReactionReplace(history, messageId);
+                    }
+                });
+            return;
+        }
+    }
     client().setReactions(messageId, sent, state.revision,
         QUuid::createUuid().toString(QUuid::WithoutBraces),
         [weak, history, messageId, sent](QJsonDocument doc, QString error, int status) {
@@ -6631,7 +6668,7 @@ void NativeBridge::dispatchReactionReplace(History *history, qint64 messageId) {
             if (error.isEmpty() && doc.isObject()) {
                 weak->scheduleReactionUsageRefresh();
             }
-        });
+        }, chatId);
 }
 
 void NativeBridge::reloadMessageReactions(History *history, qint64 messageId) {
@@ -6850,7 +6887,6 @@ void NativeBridge::forwardMessages(
         History *source,
         History *target,
         const std::vector<int32_t> &ids,
-        MsgId threadRootId,
         bool dropAuthor,
         std::optional<int> videoTimestamp,
         std::function<void(QString error)> done) {
@@ -6860,15 +6896,8 @@ void NativeBridge::forwardMessages(
     }
     const auto weak = QPointer<NativeBridge>(this);
     const auto completion = std::make_shared<std::function<void(QString)>>(std::move(done));
-    const auto discussionOf = TopicChannels::IsDiscussionPeer(source->peer)
-        ? TopicChannels::ChannelOfDiscussion(
-            qint64(peerToChannel(source->peer->id).bare))
-        : qint64();
-    const auto readable = discussionOf
-        ? discussionOf
-        : historyChatIdFor(source);
-    const auto rootId = discussionOf ? qint64(threadRootId.bare) : qint64();
-    auto withSource = [weak, source, target, ids, rootId, dropAuthor, videoTimestamp, completion](qint64 sourceChatId) mutable {
+    const auto readable = historyChatIdFor(source);
+    auto withSource = [weak, source, target, ids, dropAuthor, videoTimestamp, completion](qint64 sourceChatId) mutable {
         if (!weak || !source || !target) {
             if (*completion) (*completion)(u"forward cancelled"_q);
             return;
@@ -6877,7 +6906,7 @@ void NativeBridge::forwardMessages(
             if (*completion) (*completion)(u"source chat unavailable"_q);
             return;
         }
-        weak->ensureChat(target, [weak, target, ids, sourceChatId, rootId, dropAuthor, videoTimestamp, completion](qint64 targetChatId) mutable {
+        weak->ensureChat(target, [weak, target, ids, sourceChatId, dropAuthor, videoTimestamp, completion](qint64 targetChatId) mutable {
             if (!weak || !target) {
                 if (*completion) (*completion)(u"forward cancelled"_q);
                 return;
@@ -6892,7 +6921,7 @@ void NativeBridge::forwardMessages(
             const auto operationId = QUuid::createUuid().toString(QUuid::WithoutBraces);
             const auto attempt = std::make_shared<int>(0);
             const auto request = std::make_shared<std::function<void()>>();
-            *request = [weak, target, targetChatId, sourceChatId, rootId, messageIds, dropAuthor, videoTimestamp, operationId, completion, attempt, request] {
+            *request = [weak, target, targetChatId, sourceChatId, messageIds, dropAuthor, videoTimestamp, operationId, completion, attempt, request] {
                 if (!weak || !target) {
                     *request = {};
                     if (*completion) (*completion)(u"forward cancelled"_q);
@@ -6902,7 +6931,6 @@ void NativeBridge::forwardMessages(
                 weak->client().forwardMessages(
                     targetChatId,
                     sourceChatId,
-                    rootId,
                     messageIds,
                     dropAuthor,
                     videoTimestamp,
@@ -7231,25 +7259,79 @@ void NativeBridge::handleEvent(const QJsonObject &event) {
                 }
             }
         }
-    } else if (type == u"topic_channel.post_updated"_q) {
+    } else if (type == u"personal_channel.post_updated"_q) {
         const auto chatId = data.value("chat_id").toVariant().toLongLong();
         const auto messageId = data.value("id").toVariant().toLongLong();
         const auto history = historyForChatId(chatId);
         if (history && messageId > 0 && messageId <= INT32_MAX) {
-            applyMessage(
-                history,
-                TopicChannels::KeepOwnReactions(
-                    _session->data().message(history->peer, MsgId(int32(messageId))),
-                    data),
-                true,
-                NewMessageType::Existing);
+            applyMessage(history, data, true, NewMessageType::Existing);
             _session->data().sendHistoryChangeNotifications();
         }
-    } else if (type == u"topic_channel.comment"_q) {
-        TopicChannels::ApplyCommentEvent(this, data);
-        _session->data().sendHistoryChangeNotifications();
-    } else if (type == u"topic_channel.discussion_read"_q) {
-        TopicChannels::ApplyDiscussionRead(this, data);
+    } else if (type == u"personal_channel.comment"_q) {
+        constexpr auto kPersonalDiscussionShift = qint64(1) << 40;
+        const auto chatId = data.value("chat_id").toVariant().toLongLong();
+        const auto postId = data.value("post_id").toVariant().toLongLong();
+        if (chatId > 0) {
+            for (const auto &entry : data.value("users").toArray()) {
+                ensureUser(entry.toObject(), false);
+            }
+            const auto discussionId = chatId + kPersonalDiscussionShift;
+            const auto discussionHistory = _session->data().historyLoaded(
+                peerFromChannel(ChannelId(discussionId)));
+            auto msg = data.value("message").toObject();
+            const auto commentId = msg.value("id").toVariant().toLongLong();
+            if (discussionHistory && commentId > 0 && commentId <= INT32_MAX) {
+                if (data.value("deleted").toBool()) {
+                    removeMessageFrom(discussionHistory, discussionId, commentId);
+                } else {
+                    msg.insert("chat_id", discussionId);
+                    const auto kind = data.value("created").toBool()
+                        ? NewMessageType::Unread
+                        : NewMessageType::Existing;
+                    applyMessage(discussionHistory, msg, true, kind);
+                }
+            }
+            if (postId > 0 && postId <= INT32_MAX) {
+                if (const auto parentHistory = historyForChatId(chatId)) {
+                    if (const auto postItem = _session->data().message(
+                            parentHistory->peer,
+                            MsgId(int32(postId)))) {
+                        auto replies = HistoryMessageRepliesData();
+                        replies.isNull = false;
+                        replies.channelId = ChannelId(discussionId);
+                        replies.repliesCount = data.value("count").toInt();
+                        replies.maxId = MsgId(data.value("max_id").toInt());
+                        postItem->setReplies(std::move(replies));
+                    }
+                }
+            }
+            _session->data().sendHistoryChangeNotifications();
+        }
+    } else if (type == u"personal_channel.discussion_read"_q) {
+        constexpr auto kPersonalDiscussionShift = qint64(1) << 40;
+        const auto chatId = data.value("chat_id").toVariant().toLongLong();
+        const auto postId = data.value("post_id").toVariant().toLongLong();
+        const auto readMaxId = data.value("read_max_id").toInt();
+        if (chatId > 0 && postId > 0 && postId <= INT32_MAX && readMaxId > 0) {
+            if (const auto parentHistory = historyForChatId(chatId)) {
+                if (const auto postItem = _session->data().message(
+                        parentHistory->peer,
+                        MsgId(int32(postId)))) {
+                    if (const auto views = postItem->Get<HistoryMessageViews>()) {
+                        auto replies = HistoryMessageRepliesData();
+                        replies.isNull = false;
+                        replies.channelId = views->commentsMegagroupId
+                            ? views->commentsMegagroupId
+                            : ChannelId(chatId + kPersonalDiscussionShift);
+                        replies.repliesCount = views->replies.count;
+                        replies.maxId = views->commentsMaxId;
+                        replies.readMaxId = MsgId(readMaxId);
+                        postItem->setReplies(std::move(replies));
+                        _session->data().sendHistoryChangeNotifications();
+                    }
+                }
+            }
+        }
     } else if (type == u"message.viewed"_q || type == u"message.expired"_q) {
         const auto chatId = data.value("chat_id").toVariant().toLongLong();
         const auto messageId = data.value("id").toVariant().toLongLong();
@@ -7425,9 +7507,7 @@ void NativeBridge::handleEvent(const QJsonObject &event) {
 		}
 		if (const auto history = historyForChatId(chatId)) {
 			const auto peer = history->peer;
-			const auto effective = (peer->isSelf() || TopicChannels::IsTopicChannelPeer(peer))
-				? TimeId(0)
-				: ttlPeriod;
+			const auto effective = peer->isSelf() ? TimeId(0) : ttlPeriod;
 			peer->setMessagesTTL(effective);
 			_session->data().sendHistoryChangeNotifications();
 		}

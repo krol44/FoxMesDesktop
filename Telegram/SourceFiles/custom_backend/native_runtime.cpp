@@ -8,7 +8,6 @@
 #include "custom_backend/native_stickers_adapter.h"
 #include "custom_backend/native_sticker_sets_adapter.h"
 #include "custom_backend/native_streaming_loader.h"
-#include "custom_backend/native_topic_channels.h"
 
 #include "base/algorithm.h"
 #include "custom_backend/api_client.h"
@@ -185,8 +184,7 @@ bool CanDisableAutoDelete(Main::Session *session) {
 
 bool CanEditAutoDelete(not_null<PeerData*> peer) {
     if (!HistoryTtlSupported(&peer->session())
-        || peer->isSelf()
-        || TopicChannels::IsTopicChannelPeer(peer)) {
+        || peer->isSelf()) {
         return false;
     }
     if (const auto user = peer->asUser()) {
@@ -209,10 +207,7 @@ bool CanEditAutoDelete(not_null<PeerData*> peer) {
 TimeId AutoDeletePeriod(
         not_null<PeerData*> peer,
         const QJsonObject &chat) {
-    if (peer->isSelf()
-        || TopicChannels::IsTopicChannel(chat)
-        || TopicChannels::IsDiscussion(chat)
-        || TopicChannels::IsTopicChannelPeer(peer)) {
+    if (peer->isSelf()) {
         return TimeId(0);
     }
     if (chat.contains(u"ttl_period"_q)) {

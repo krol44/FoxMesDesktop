@@ -12,7 +12,6 @@ This file is part of FoxMes Desktop.
 #include "custom_backend/native_reactions_adapter.h"
 #include "custom_backend/native_mtp_router.h"
 #include "custom_backend/native_runtime.h"
-#include "custom_backend/native_topic_channels.h"
 #include "data/data_channel.h"
 #include "data/data_session.h"
 #include "main/main_session.h"
@@ -176,7 +175,7 @@ void MergeProfile(const Context &context, const QJsonObject &profile) {
 	return MTP_messages_chatFull(
 		Community::ChannelFull(
 			&bridge->session(),
-			TopicChannels::WithDiscussion(chat),
+			chat,
 			context.me,
 			bridge->communityNotifySettings(chatId, chat),
 			TtlFor(context, chat)),
@@ -205,6 +204,9 @@ void GetFullChannel(const Context &context, Reader &reader) {
 		if (error.isEmpty()) {
 			const auto member = bridge->hasChat(peerFromChannel(ChannelId(chatId)));
 			bridge->applyCommunityChat(chat, member);
+			if (const auto enriched = bridge->communityChat(chatId); !enriched.isEmpty()) {
+				chat = enriched;
+			}
 		} else {
 			chat = bridge->communityChat(chatId);
 			if (chat.isEmpty()) {
@@ -224,18 +226,50 @@ void GetChannels(const Context &context, Reader &reader) {
 		context.answer.fail(u"CHANNEL_INVALID"_q);
 		return;
 	}
-	auto chats = QVector<MTPChat>();
+	auto chats = std::make_shared<QVector<MTPChat>>();
+	auto missing = QList<qint64>();
 	for (const auto &input : list.v) {
 		const auto chatId = ChatId(input);
+		if (chatId <= 0 || chatId > (qint64(1) << 40)) {
+			continue;
+		}
 		const auto chat = bridge->communityChat(chatId);
 		if (!chat.isEmpty()) {
 			const auto member = bridge->hasChat(peerFromChannel(ChannelId(chatId)));
-			chats.push_back(Community::Channel(chat, context.me, member));
+			chats->push_back(Community::Channel(chat, context.me, member));
 			Reapply(context, chatId);
+		} else {
+			missing.push_back(chatId);
 		}
 	}
-	context.answer.done(MTP_messages_chats(MTP_vector<MTPChat>(chats)));
+	if (missing.isEmpty()) {
+		context.answer.done(MTP_messages_chats(MTP_vector<MTPChat>(*chats)));
+		return;
+	}
+	const auto remaining = std::make_shared<int>(missing.size());
+	const auto answer = context.answer;
+	const auto me = context.me;
+	for (const auto chatId : missing) {
+		context.client->communityRequest("GET", ChatPath(chatId), {}, [context, chats, remaining, answer, me, chatId](
+				QJsonDocument doc,
+				QString error,
+				int) {
+			if (error.isEmpty() && doc.isObject()) {
+				const auto chat = doc.object();
+				if (const auto b = BridgeOf(context)) {
+					const auto member = b->hasChat(peerFromChannel(ChannelId(chatId)));
+					b->applyCommunitySearchResult(chat, member);
+					chats->push_back(Community::Channel(chat, me, member));
+				}
+			}
+			if (--(*remaining) == 0) {
+				answer.done(MTP_messages_chats(MTP_vector<MTPChat>(*chats)));
+			}
+		});
+	}
 }
+
+constexpr auto kPersonalDiscussionShift = qint64(1) << 40;
 
 void GetParticipants(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputChannel>());
@@ -244,6 +278,14 @@ void GetParticipants(const Context &context, Reader &reader) {
 	const auto limit = reader.read<MTPint>().v;
 	if (!reader.ok() || chatId <= 0) {
 		context.answer.fail(u"CHANNEL_INVALID"_q);
+		return;
+	}
+	if (chatId > kPersonalDiscussionShift) {
+		context.answer.done(MTP_channels_channelParticipants(
+			MTP_int(0),
+			MTP_vector<MTPChannelParticipant>(),
+			MTP_vector<MTPChat>(),
+			MTP_vector<MTPUser>()));
 		return;
 	}
 	auto query = QUrlQuery();
@@ -296,6 +338,10 @@ void GetParticipant(const Context &context, Reader &reader) {
 	const auto userId = UserIdOf(reader.read<MTPInputPeer>(), context.me);
 	if (!reader.ok() || chatId <= 0 || userId <= 0) {
 		context.answer.fail(u"PARTICIPANT_ID_INVALID"_q);
+		return;
+	}
+	if (chatId > kPersonalDiscussionShift) {
+		context.answer.fail(u"USER_NOT_PARTICIPANT"_q);
 		return;
 	}
 	const auto answer = context.answer;
@@ -742,6 +788,157 @@ void NoSponsored(const Context &context, Reader &) {
 	context.answer.done(MTP_messages_sponsoredMessagesEmpty());
 }
 
+void NoRecommendations(const Context &context, Reader &) {
+	context.answer.done(MTP_messages_chats(MTP_vector<MTPChat>()));
+}
+
+
+void GetRichMessage(const Context &context, Reader &reader) {
+	const auto chatId = ChatId(reader.read<MTPInputPeer>());
+	const auto id = reader.read<MTPint>().v;
+	if (!reader.ok() || chatId <= 0 || id <= 0) {
+		context.answer.fail(u"MESSAGE_ID_INVALID"_q);
+		return;
+	}
+	const auto answer = context.answer;
+	Request(context, "GET", ChatPath(chatId, u"/messages/%1"_q.arg(id)), {}, [=](QJsonObject data) {
+		const auto bridge = BridgeOf(context);
+		if (!bridge) {
+			answer.fail(u"CHANNEL_INVALID"_q);
+			return;
+		}
+		const auto peer = peerFromChannel(ChannelId(chatId));
+		const auto history = bridge->session().data().history(peer);
+		auto messages = QVector<MTPMessage>();
+		if (const auto prepared = bridge->prepareAnswerMessage(history, data)) {
+			messages.push_back(*prepared);
+		}
+		answer.done(MTP_messages_messages(
+			MTP_vector<MTPMessage>(messages),
+			MTP_vector<MTPForumTopic>(),
+			MTP_vector<MTPChat>(),
+			MTP_vector<MTPUser>()));
+	});
+}
+
+void GetDiscussionMessage(const Context &context, Reader &reader) {
+	const auto chatId = ChatId(reader.read<MTPInputPeer>());
+	const auto postId = reader.read<MTPint>().v;
+	if (!reader.ok() || chatId <= 0 || postId <= 0) {
+		context.answer.fail(u"MSG_ID_INVALID"_q);
+		return;
+	}
+	const auto answer = context.answer;
+	Request(context, "GET", ChatPath(chatId, u"/posts/%1/discussion"_q.arg(postId)), {}, [=](QJsonObject data) {
+		const auto bridge = BridgeOf(context);
+		if (!bridge) {
+			answer.fail(u"CHANNEL_INVALID"_q);
+			return;
+		}
+		const auto discussionId = chatId + kPersonalDiscussionShift;
+		const auto discussionHistory = bridge->session().data().history(peerFromChannel(ChannelId(discussionId)));
+		auto post = data.value("post").toObject();
+		post.insert("id", data.value("root_id"));
+		post.insert("chat_id", discussionId);
+		auto messages = QVector<MTPMessage>();
+		if (const auto prepared = bridge->prepareAnswerMessage(discussionHistory, post)) {
+			messages.push_back(*prepared);
+		}
+		using Flag = MTPDmessages_discussionMessage::Flag;
+		const auto maxId = data.value("max_id").toInt();
+		const auto readMaxId = data.value("read_max_id").toInt();
+		auto flags = MTPDmessages_discussionMessage::Flags();
+		if (maxId > 0) flags |= Flag::f_max_id;
+		if (readMaxId > 0) flags |= Flag::f_read_inbox_max_id;
+		auto chats = QVector<MTPChat>();
+		if (const auto disc = bridge->communityChat(discussionId); !disc.isEmpty()) {
+			chats.push_back(Community::Channel(disc, context.me, false));
+		}
+		answer.done(MTP_messages_discussionMessage(
+			MTP_flags(flags),
+			MTP_vector<MTPMessage>(messages),
+			MTP_int(maxId),
+			MTP_int(readMaxId),
+			MTPint(),
+			MTP_int(data.value("unread_count").toInt()),
+			MTP_vector<MTPChat>(chats),
+			MTP_vector<MTPUser>()));
+	});
+}
+
+void GetReplies(const Context &context, Reader &reader) {
+	const auto rawId = ChatId(reader.read<MTPInputPeer>());
+	const auto rootId = reader.read<MTPint>().v;
+	const auto offsetId = reader.read<MTPint>().v;
+	[[maybe_unused]] const auto offsetDate = reader.read<MTPint>().v;
+	const auto addOffset = reader.read<MTPint>().v;
+	const auto limit = std::clamp(reader.read<MTPint>().v, 1, 100);
+	const auto chatId = (rawId > kPersonalDiscussionShift) ? (rawId - kPersonalDiscussionShift) : rawId;
+	const auto postId = (rootId > 1 && (rootId % 2 == 1)) ? ((rootId - 1) / 2) : rootId;
+	if (!reader.ok() || chatId <= 0 || postId <= 0) {
+		context.answer.fail(u"MSG_ID_INVALID"_q);
+		return;
+	}
+	auto path = ChatPath(chatId, u"/posts/%1/comments?limit=%2"_q.arg(postId).arg(limit));
+	if (offsetId > 0) {
+		if (addOffset < 0) {
+			path += u"&around=%1"_q.arg(offsetId);
+		} else {
+			path += u"&before=%1"_q.arg(offsetId);
+		}
+	}
+	const auto answer = context.answer;
+	Request(context, "GET", path, {}, [=](QJsonObject data) {
+		const auto bridge = BridgeOf(context);
+		if (!bridge) {
+			answer.fail(u"CHANNEL_INVALID"_q);
+			return;
+		}
+		for (const auto &entry : data.value("users").toArray()) {
+			bridge->ensureUser(entry.toObject(), false);
+		}
+		const auto discussionId = chatId + kPersonalDiscussionShift;
+		const auto discussionHistory = bridge->session().data().history(peerFromChannel(ChannelId(discussionId)));
+		auto messages = QVector<MTPMessage>();
+		const auto items = data.value("items").toArray();
+		for (auto i = items.size(); i > 0; --i) {
+			auto item = items[i - 1].toObject();
+			item.insert("chat_id", discussionId);
+			if (const auto prepared = bridge->prepareAnswerMessage(discussionHistory, item)) {
+				messages.push_back(*prepared);
+			}
+		}
+		answer.done(MTP_messages_channelMessages(
+			MTP_flags(0),
+			MTP_int(1),
+			MTP_int(data.value("count").toInt()),
+			MTPint(),
+			MTP_vector<MTPMessage>(messages),
+			MTP_vector<MTPForumTopic>(),
+			MTP_vector<MTPChat>(),
+			MTP_vector<MTPUser>()));
+	});
+}
+
+void ReadDiscussion(const Context &context, Reader &reader) {
+	const auto rawId = ChatId(reader.read<MTPInputPeer>());
+	const auto rootId = reader.read<MTPint>().v;
+	const auto readMaxId = reader.read<MTPint>().v;
+	const auto chatId = (rawId > kPersonalDiscussionShift) ? (rawId - kPersonalDiscussionShift) : rawId;
+	const auto postId = (rootId > 1 && (rootId % 2 == 1)) ? ((rootId - 1) / 2) : rootId;
+	if (!reader.ok() || chatId <= 0 || postId <= 0 || readMaxId <= 0) {
+		context.answer.done(MTP_boolTrue());
+		return;
+	}
+	const auto answer = context.answer;
+	Request(
+		context,
+		"POST",
+		ChatPath(chatId, u"/posts/%1/discussion/read"_q.arg(postId)),
+		QJsonObject{ { "read_max_id", readMaxId } },
+		[=](QJsonObject) { answer.done(MTP_boolTrue()); });
+}
+
 
 [[nodiscard]] QString WelcomePath(qint64 chatId, qint64 id = 0) {
 	return ChatPath(chatId, id
@@ -908,6 +1105,11 @@ using Handler = void(*)(const Context &, Reader &);
 	case mtpc_channels_getSendAs: return NoSendAs;
 	case mtpc_messages_getMessagesViews: return GetMessagesViews;
 	case mtpc_messages_getSponsoredMessages: return NoSponsored;
+	case mtpc_channels_getChannelRecommendations: return NoRecommendations;
+	case mtpc_messages_getRichMessage: return GetRichMessage;
+	case mtpc_messages_getDiscussionMessage: return GetDiscussionMessage;
+	case mtpc_messages_getReplies: return GetReplies;
+	case mtpc_messages_readDiscussion: return ReadDiscussion;
 	case mtpc_ephemeral_getWelcomeMessages: return GetWelcomeMessages;
 	case mtpc_ephemeral_sendMessage: return SendWelcome;
 	case mtpc_ephemeral_editMessage: return EditWelcome;

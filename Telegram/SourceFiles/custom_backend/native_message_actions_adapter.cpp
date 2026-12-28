@@ -11,7 +11,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/weak_ptr.h"
 #include "custom_backend/native_bridge.h"
 #include "custom_backend/native_runtime.h"
-#include "custom_backend/native_topic_channels.h"
 #include "boxes/pin_messages_box.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
@@ -66,25 +65,10 @@ bool Forward(
 		ids.push_back(int32_t(id));
 	}
 	const auto source = items.front()->history();
-	auto threadRootId = MsgId();
-	if (TopicChannels::IsDiscussionPeer(source->peer)) {
-		for (const auto &item : items) {
-			const auto top = item->replyToTop();
-			const auto root = top ? top : item->id;
-			if (threadRootId && threadRootId != root) {
-				ShowToast(
-					session,
-					to.front()->peer,
-					u"Can't forward comments of different posts at once"_q);
-				return false;
-			}
-			threadRootId = root;
-		}
-	}
 	auto left = std::make_shared<int>(int(to.size()));
 	auto failed = std::make_shared<bool>(false);
 	for (const auto &target : to) {
-		bridge->forwardMessages(source, target, ids, threadRootId, dropAuthor, videoTimestamp, [session, peer = target->peer, left, failed, done](
+		bridge->forwardMessages(source, target, ids, dropAuthor, videoTimestamp, [session, peer = target->peer, left, failed, done](
 				QString error) {
 			if (!error.isEmpty()) {
 				*failed = true;

@@ -8,7 +8,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/local_url_handlers.h"
 #include "custom_backend/native_deep_link.h"
 #include "custom_backend/native_runtime.h"
-#include "custom_backend/topic_channel_links.h"
 
 #include "core/deep_links/deep_links_router.h"
 #include "api/api_confirm_phone.h"
@@ -1902,10 +1901,6 @@ const std::vector<LocalUrlHandler> &LocalUrlHandlers() {
 			ShareUrl
 		},
 		{
-			u"^foxmes_topic/?\\?(.+)$"_q,
-			CustomBackend::TopicChannels::OpenSiteLink
-		},
-		{
 			u"^confirmphone/?\\?(.+)(#|$)"_q,
 			ConfirmPhone
 		},
@@ -2099,10 +2094,6 @@ QString TryConvertUrlToLocal(QString url) {
 		if (internal != url) {
 			const auto result = TryConvertUrlToLocal(internal);
 			return result.startsWith(u"tg://"_q) ? result : url;
-		}
-		const auto topic = CustomBackend::TopicChannels::LocalSiteLink(url);
-		if (!topic.isEmpty()) {
-			return topic;
 		}
 	}
 

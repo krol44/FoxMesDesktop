@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "iv/editor/iv_editor_insert_suggestions.h"
 
+#include "custom_backend/native_runtime.h"
+
 #include "lang/lang_keys.h"
 #include "styles/palette.h"
 #include "ui/effects/premium_graphics.h"
@@ -387,6 +389,20 @@ bool InsertSuggestions::Inner::applyQuery(
 		bool lists) {
 	_entries.clear();
 	for (const auto &entry : Entries()) {
+		if (CustomBackend::Enabled()
+			&& (entry.command == Command::Pullquote
+				|| entry.command == Command::Footer
+				|| entry.command == Command::Button
+				|| entry.command == Command::Math
+				|| entry.command == Command::Table
+				|| entry.command == Command::Details
+				|| entry.command == Command::Map
+				|| entry.command == Command::Heading1
+				|| entry.command == Command::Heading4
+				|| entry.command == Command::Heading5
+				|| entry.command == Command::Heading6)) {
+			continue;
+		}
 		if (!lists && IsListCommand(entry.command)) {
 			continue;
 		} else if (entry.needsMedia && !_media) {

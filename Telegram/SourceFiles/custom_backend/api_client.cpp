@@ -558,7 +558,6 @@ void ApiClient::answerChatRequest(qint64 chatId, bool accept, Callback done) {
 void ApiClient::forwardMessages(
         qint64 chatId,
         qint64 sourceChatId,
-        qint64 threadRootId,
         const QList<qint64> &messageIds,
         bool dropAuthor,
         std::optional<int> videoTimestamp,
@@ -572,9 +571,6 @@ void ApiClient::forwardMessages(
     };
     if (videoTimestamp.has_value()) {
         body.insert("video_timestamp", *videoTimestamp);
-    }
-    if (threadRootId > 0) {
-        body.insert("thread_root_id", threadRootId);
     }
     jsonRequest("POST", QString("/chats/%1/messages/forward").arg(chatId), QJsonDocument(body), std::move(done));
 }
@@ -989,7 +985,8 @@ void ApiClient::editMessage(
         const QString &text,
         const QJsonArray &entities,
         qint64 expectedRevision,
-        Callback done) {
+        Callback done,
+        qint64 chatId) {
     auto body = QJsonObject{
         {"text", text},
         {"expected_revision", expectedRevision},
@@ -997,7 +994,38 @@ void ApiClient::editMessage(
     if (!entities.isEmpty()) {
         body.insert("entities", entities);
     }
-    jsonRequest("PATCH", QString("/messages/%1").arg(messageId), QJsonDocument(body), std::move(done));
+    const auto path = (chatId > 0)
+        ? QString("/chats/%1/messages/%2").arg(chatId).arg(messageId)
+        : QString("/messages/%1").arg(messageId);
+    jsonRequest("PATCH", path, QJsonDocument(body), std::move(done));
+}
+
+void ApiClient::sendRichMessage(
+        qint64 chatId,
+        const QJsonObject &article,
+        bool silent,
+        Callback done) {
+    const auto body = QJsonObject{
+        {"article", article},
+        {"silent", silent},
+    };
+    jsonRequest("POST", QString("/chats/%1/messages").arg(chatId), QJsonDocument(body), std::move(done));
+}
+
+void ApiClient::editRichMessage(
+        qint64 chatId,
+        qint64 messageId,
+        const QJsonObject &article,
+        qint64 expectedRevision,
+        Callback done) {
+    const auto body = QJsonObject{
+        {"article", article},
+        {"expected_revision", expectedRevision},
+    };
+    const auto path = (chatId > 0)
+        ? QString("/chats/%1/messages/%2").arg(chatId).arg(messageId)
+        : QString("/messages/%1").arg(messageId);
+    jsonRequest("PATCH", path, QJsonDocument(body), std::move(done));
 }
 
 void ApiClient::deleteMessage(qint64 messageId, Callback done) {
@@ -1041,12 +1069,16 @@ void ApiClient::setReactions(
         const std::vector<DocumentId> &reactions,
         qint64 expectedRevision,
         const QString &operationId,
-        Callback done) {
+        Callback done,
+        qint64 chatId) {
     auto ids = QJsonArray();
     for (const auto id : reactions) {
         ids.append(qint64(id));
     }
-    jsonRequest("PUT", QString("/messages/%1/reactions").arg(messageId), QJsonDocument(QJsonObject{
+    const auto path = (chatId > 0)
+        ? QString("/chats/%1/messages/%2/reactions").arg(chatId).arg(messageId)
+        : QString("/messages/%1/reactions").arg(messageId);
+    jsonRequest("PUT", path, QJsonDocument(QJsonObject{
         {"reactions", ids},
         {"operation_id", operationId.isEmpty()
             ? QUuid::createUuid().toString(QUuid::WithoutBraces)
@@ -1736,21 +1768,14 @@ void ApiClient::saveGif(
         qint64 chatId,
         const QString &sha256,
         const QString &operationId,
-        Callback done,
-        qint64 messageId,
-        qint64 threadRootId) {
-    auto body = QJsonObject{
+        Callback done) {
+    const auto body = QJsonObject{
         {"chat_id", chatId},
         {"sha256", sha256},
         {"operation_id", operationId.isEmpty()
             ? QUuid::createUuid().toString(QUuid::WithoutBraces)
             : operationId},
     };
-    if (threadRootId > 0) {
-        body.insert("thread_root_id", threadRootId);
-    } else if (messageId > 0) {
-        body.insert("message_id", messageId);
-    }
     jsonRequest("POST", QStringLiteral("/gifs"), QJsonDocument(body), std::move(done));
 }
 
