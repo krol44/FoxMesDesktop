@@ -235,6 +235,7 @@ public:
         const QString &operationId,
         Callback done);
     void updateReminder(
+        qint64 chatId,
         qint64 reminderId,
         const QString &text,
         const QJsonArray &entities,
@@ -243,11 +244,13 @@ public:
         const QString &operationId,
         Callback done);
     void deleteReminder(
+        qint64 chatId,
         qint64 reminderId,
         bool all,
         const QString &operationId,
         Callback done);
     void sendReminderNow(
+        qint64 chatId,
         qint64 reminderId,
         const QString &operationId,
         Callback done);

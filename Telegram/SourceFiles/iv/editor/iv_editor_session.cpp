@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "custom_backend/api_client.h"
 #include "custom_backend/native_bridge.h"
+#include "custom_backend/native_community.h"
 #include "custom_backend/native_runtime.h" 
 
 #include <QtCore/QFileInfo>
@@ -3088,9 +3089,9 @@ private:
 					}
 				};
 				CustomBackend::UploadTarget target;
-				if (bridge->isPersonalChannel(chatId)) {
+				if (CustomBackend::Community::IsChannelWireId(chatId)) {
 					if (_mode != Mode::Compose && _articleId.msg.bare > 0) {
-						target.topicId = _articleId.msg.bare;
+						target.topicId = CustomBackend::Community::ChannelTopicIdFromMsgId(_articleId.msg);
 					}
 				} else {
 					target.chatId = chatId;

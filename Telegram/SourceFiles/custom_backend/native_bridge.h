@@ -387,7 +387,6 @@ public:
 		double videoStartTs = 0.,
 		std::function<void()> fail = nullptr);
 	[[nodiscard]] QJsonObject communityChat(qint64 chatId) const;
-	[[nodiscard]] bool isPersonalChannel(qint64 chatId) const;
 
 	[[nodiscard]] Main::Session &session() const {
 		return *_session;
@@ -663,7 +662,7 @@ private:
     std::unordered_map<qint64, uint64_t> _peerByChat;
     std::unordered_map<qint64, qint64> _pinnedRanks;
     std::unordered_set<MessageKey, MessageKeyHash> _seenMessages;
-	std::unordered_map<qint64, std::vector<std::function<void()>>>
+	std::unordered_map<MessageKey, std::vector<std::function<void()>>, MessageKeyHash>
 		_messageDataCallbacks;
 	std::unordered_set<qint64> _pinnedSyncedChats;
 	std::unordered_map<qint64, std::vector<qint64>> _pinnedIds;
@@ -688,8 +687,8 @@ private:
 	std::unordered_set<Window::SessionController*> _trackedWindows;
 	std::unordered_map<Window::SessionController*, bool> _windowActive;
 	qint64 _presenceChatId = 0;
-	std::unordered_set<qint64> _pendingEdits;
-	std::unordered_set<qint64> _pendingDeletes;
+	std::unordered_set<MessageKey, MessageKeyHash> _pendingEdits;
+	std::unordered_set<MessageKey, MessageKeyHash> _pendingDeletes;
 	std::unordered_map<qint64, QList<qint64>> _pendingDelivered;
 	QTimer _deliveredTimer;
 	QTimer _pinnedOrderTimer;
@@ -722,7 +721,7 @@ private:
 		bool inFlight = false;
 		qint64 revision = 0;
 	};
-	std::unordered_map<qint64, ReactionReplaceState> _reactionReplace;
+	std::unordered_map<MessageKey, ReactionReplaceState, MessageKeyHash> _reactionReplace;
 	struct NotificationSnapshot {
 		qint64 muteUntil = 0;
 		bool showPreviews = true;

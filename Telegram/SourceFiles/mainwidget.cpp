@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_news_feed.h"
 
 #include "custom_backend/native_runtime.h"
+#include "custom_backend/native_community.h"
 
 #include "api/api_updates.h"
 #include "api/api_views.h"
@@ -1516,14 +1517,7 @@ void MainWidget::showHistory(
 		const SectionShow &params,
 		MsgId showAtMsgId) {
 	if (CustomBackend::Enabled() && peerIsChannel(peerId)) {
-		constexpr auto kPersonalDiscussionShift = qint64(1) << 40;
-		const auto bare = qint64(peerToChannel(peerId).bare);
-		if (bare > kPersonalDiscussionShift) {
-			peerId = peerFromChannel(ChannelId(bare - kPersonalDiscussionShift));
-			if (showAtMsgId.bare > 1 && (showAtMsgId.bare % 2 == 1)) {
-				showAtMsgId = MsgId((showAtMsgId.bare - 1) / 2);
-			}
-		}
+		peerId = CustomBackend::Community::ResolveDiscussionShowPeer(peerId);
 	}
 	if (peerId && _controller->window().locked()) {
 		if (params.activation != anim::activation::background) {

@@ -3,6 +3,7 @@
 #include "base/unixtime.h"
 #include "custom_backend/api_client.h"
 #include "custom_backend/native_bridge.h"
+#include "custom_backend/native_community.h"
 #include "custom_backend/native_mtp_router.h"
 #include "custom_backend/native_runtime.h"
 #include "history/history.h"
@@ -126,7 +127,7 @@ void Intercept(
         const auto weak = base::make_weak(session);
         const auto sendForChat = [=](qint64 chatId) {
             const auto strong = weak.get();
-            if (!strong || chatId <= 0) {
+            if (!strong || chatId == 0) {
                 answer.fail(u"CHAT_ID_INVALID"_q, 404);
                 return;
             }
@@ -175,10 +176,10 @@ void Intercept(
                 });
         };
         const auto history = session->data().history(peer);
-        if (const auto known = bridge->chatIdFor(history); known > 0) {
+        if (const auto known = bridge->chatIdFor(history); known != 0) {
             sendForChat(known);
         } else if (const auto channel = peer->asChannel()) {
-            sendForChat(qint64(peerToChannel(channel->id).bare));
+            sendForChat(Community::WireIdFromChannelId(peerToChannel(channel->id)));
         } else {
             bridge->resolveChatId(history, sendForChat);
         }

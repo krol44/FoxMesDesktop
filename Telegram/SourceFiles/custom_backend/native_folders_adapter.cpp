@@ -101,7 +101,7 @@ std::optional<Folder> ParseFolder(const QJsonObject &dto) {
         || folder.include.size() + folder.pinned.size() > 200 || folder.exclude.size() > 200) return std::nullopt;
     auto seen = std::set<qint64>();
     for (const auto *ids : { &folder.include, &folder.pinned, &folder.exclude }) {
-        for (const auto id : *ids) if (id <= 0 || !seen.insert(id).second) return std::nullopt;
+        for (const auto id : *ids) if (id == 0 || !seen.insert(id).second) return std::nullopt;
     }
     const auto entities = dto.value("title_entities").toArray();
     if (entities.size() > 32) return std::nullopt;

@@ -86,7 +86,7 @@ void Request(not_null<History*> history) {
 	}
 	const auto raw = history.get();
 	bridge->resolveChatId(raw, [=](qint64 chatId) {
-		if (chatId <= 0) {
+		if (chatId == 0) {
 			return;
 		}
 		ClientFor(session).reminders(
@@ -114,7 +114,10 @@ void Edit(
 		return;
 	}
 	const auto raw = history.get();
+	const auto bridge = BridgeFor(session);
+	const auto chatId = bridge ? bridge->chatIdFor(raw) : qint64(0);
 	ClientFor(session).updateReminder(
+		chatId,
 		session->scheduledMessages().lookupId(item).bare,
 		text,
 		entities,
@@ -137,8 +140,11 @@ void Edit(
 
 void SendNow(not_null<PeerData*> peer, const QVector<MTPint> &ids) {
 	const auto session = &peer->session();
+	const auto bridge = BridgeFor(session);
+	const auto chatId = bridge ? bridge->chatIdFor(session->data().history(peer)) : qint64(0);
 	for (const auto &id : ids) {
 		ClientFor(session).sendReminderNow(
+			chatId,
 			id.v,
 			NewOperationId(),
 			[](QJsonDocument, QString error, int status) {
@@ -152,8 +158,11 @@ void SendNow(not_null<PeerData*> peer, const QVector<MTPint> &ids) {
 
 void Delete(not_null<PeerData*> peer, const QVector<MTPint> &ids) {
 	const auto session = &peer->session();
+	const auto bridge = BridgeFor(session);
+	const auto chatId = bridge ? bridge->chatIdFor(session->data().history(peer)) : qint64(0);
 	for (const auto &id : ids) {
 		ClientFor(session).deleteReminder(
+			chatId,
 			id.v,
 			false,
 			NewOperationId(),

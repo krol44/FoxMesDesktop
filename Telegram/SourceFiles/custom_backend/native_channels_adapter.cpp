@@ -45,24 +45,32 @@ struct Context {
 	return session ? BridgeFor(session) : nullptr;
 }
 
-[[nodiscard]] qint64 ChatId(const MTPInputChannel &channel) {
+[[nodiscard]] ChannelId RawChannelId(const MTPInputChannel &channel) {
 	return channel.match([](const MTPDinputChannel &data) {
-		return qint64(data.vchannel_id().v);
+		return ChannelId(data.vchannel_id().v);
 	}, [](const MTPDinputChannelFromMessage &data) {
-		return qint64(data.vchannel_id().v);
+		return ChannelId(data.vchannel_id().v);
 	}, [](const MTPDinputChannelEmpty &) {
-		return qint64(0);
+		return ChannelId(0);
 	});
 }
 
-[[nodiscard]] qint64 ChatId(const MTPInputPeer &peer) {
+[[nodiscard]] ChannelId RawChannelId(const MTPInputPeer &peer) {
 	return peer.match([](const MTPDinputPeerChannel &data) {
-		return qint64(data.vchannel_id().v);
+		return ChannelId(data.vchannel_id().v);
 	}, [](const MTPDinputPeerChannelFromMessage &data) {
-		return qint64(data.vchannel_id().v);
+		return ChannelId(data.vchannel_id().v);
 	}, [](const auto &) {
-		return qint64(0);
+		return ChannelId(0);
 	});
+}
+
+[[nodiscard]] qint64 ChatId(const MTPInputChannel &channel) {
+	return Community::WireIdFromChannelId(RawChannelId(channel));
+}
+
+[[nodiscard]] qint64 ChatId(const MTPInputPeer &peer) {
+	return Community::WireIdFromChannelId(RawChannelId(peer));
 }
 
 [[nodiscard]] qint64 UserIdOf(const MTPInputPeer &peer, qint64 me) {
@@ -161,10 +169,10 @@ void MergeProfile(const Context &context, const QJsonObject &profile) {
 [[nodiscard]] TimeId TtlFor(const Context &context, const QJsonObject &chat) {
 	const auto session = context.session.get();
 	const auto chatId = chat.value("id").toVariant().toLongLong();
-	if (!session || chatId <= 0) {
+	if (!session || chatId == 0) {
 		return 0;
 	}
-	return AutoDeletePeriod(session->data().channel(ChannelId(chatId)), chat);
+	return AutoDeletePeriod(session->data().channel(Community::ChannelIdFromWireId(chatId)), chat);
 }
 
 [[nodiscard]] MTPmessages_ChatFull FullFor(
@@ -186,7 +194,7 @@ void MergeProfile(const Context &context, const QJsonObject &profile) {
 
 void GetFullChannel(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputChannel>());
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"CHANNEL_INVALID"_q);
 		return;
 	}
@@ -202,7 +210,7 @@ void GetFullChannel(const Context &context, Reader &reader) {
 		}
 		auto chat = doc.object();
 		if (error.isEmpty()) {
-			const auto member = bridge->hasChat(peerFromChannel(ChannelId(chatId)));
+			const auto member = bridge->hasChat(peerFromChannel(Community::ChannelIdFromWireId(chatId)));
 			bridge->applyCommunityChat(chat, member);
 			if (const auto enriched = bridge->communityChat(chatId); !enriched.isEmpty()) {
 				chat = enriched;
@@ -230,12 +238,13 @@ void GetChannels(const Context &context, Reader &reader) {
 	auto missing = QList<qint64>();
 	for (const auto &input : list.v) {
 		const auto chatId = ChatId(input);
-		if (chatId <= 0 || chatId > (qint64(1) << 40)) {
+		const auto rawCh = RawChannelId(input);
+		if (chatId == 0 || Community::IsChannelDiscussionId(rawCh)) {
 			continue;
 		}
 		const auto chat = bridge->communityChat(chatId);
 		if (!chat.isEmpty()) {
-			const auto member = bridge->hasChat(peerFromChannel(ChannelId(chatId)));
+			const auto member = bridge->hasChat(peerFromChannel(Community::ChannelIdFromWireId(chatId)));
 			chats->push_back(Community::Channel(chat, context.me, member));
 			Reapply(context, chatId);
 		} else {
@@ -257,7 +266,7 @@ void GetChannels(const Context &context, Reader &reader) {
 			if (error.isEmpty() && doc.isObject()) {
 				const auto chat = doc.object();
 				if (const auto b = BridgeOf(context)) {
-					const auto member = b->hasChat(peerFromChannel(ChannelId(chatId)));
+					const auto member = b->hasChat(peerFromChannel(Community::ChannelIdFromWireId(chatId)));
 					b->applyCommunitySearchResult(chat, member);
 					chats->push_back(Community::Channel(chat, me, member));
 				}
@@ -269,18 +278,18 @@ void GetChannels(const Context &context, Reader &reader) {
 	}
 }
 
-constexpr auto kPersonalDiscussionShift = qint64(1) << 40;
-
 void GetParticipants(const Context &context, Reader &reader) {
-	const auto chatId = ChatId(reader.read<MTPInputChannel>());
+	const auto inputChannel = reader.read<MTPInputChannel>();
+	const auto rawCh = RawChannelId(inputChannel);
+	const auto chatId = Community::WireIdFromChannelId(rawCh);
 	const auto filter = reader.read<MTPChannelParticipantsFilter>();
 	const auto offset = reader.read<MTPint>().v;
 	const auto limit = reader.read<MTPint>().v;
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"CHANNEL_INVALID"_q);
 		return;
 	}
-	if (chatId > kPersonalDiscussionShift) {
+	if (Community::IsChannelDiscussionId(rawCh)) {
 		context.answer.done(MTP_channels_channelParticipants(
 			MTP_int(0),
 			MTP_vector<MTPChannelParticipant>(),
@@ -334,13 +343,15 @@ void GetParticipants(const Context &context, Reader &reader) {
 }
 
 void GetParticipant(const Context &context, Reader &reader) {
-	const auto chatId = ChatId(reader.read<MTPInputChannel>());
+	const auto inputChannel = reader.read<MTPInputChannel>();
+	const auto rawCh = RawChannelId(inputChannel);
+	const auto chatId = Community::WireIdFromChannelId(rawCh);
 	const auto userId = UserIdOf(reader.read<MTPInputPeer>(), context.me);
-	if (!reader.ok() || chatId <= 0 || userId <= 0) {
+	if (!reader.ok() || chatId == 0 || userId <= 0) {
 		context.answer.fail(u"PARTICIPANT_ID_INVALID"_q);
 		return;
 	}
-	if (chatId > kPersonalDiscussionShift) {
+	if (Community::IsChannelDiscussionId(rawCh)) {
 		context.answer.fail(u"USER_NOT_PARTICIPANT"_q);
 		return;
 	}
@@ -401,7 +412,7 @@ void Patch(
 void EditTitle(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputChannel>());
 	const auto title = qs(reader.read<MTPstring>());
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"CHANNEL_INVALID"_q);
 		return;
 	}
@@ -414,7 +425,7 @@ void EditTitle(const Context &context, Reader &reader) {
 void EditAbout(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputPeer>());
 	const auto about = qs(reader.read<MTPstring>());
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"PEER_ID_INVALID"_q);
 		return;
 	}
@@ -427,7 +438,7 @@ void EditAbout(const Context &context, Reader &reader) {
 void EditPhoto(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputChannel>());
 	const auto photo = reader.read<MTPInputChatPhoto>();
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"CHANNEL_INVALID"_q);
 		return;
 	} else if (photo.type() != mtpc_inputChatPhotoEmpty) {
@@ -445,7 +456,7 @@ void EditPhoto(const Context &context, Reader &reader) {
 void TogglePreHistoryHidden(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputChannel>());
 	const auto enabled = reader.read<MTPBool>();
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"CHANNEL_INVALID"_q);
 		return;
 	}
@@ -458,7 +469,7 @@ void TogglePreHistoryHidden(const Context &context, Reader &reader) {
 void ToggleSignatures(const Context &context, Reader &reader) {
 	const auto flags = reader.flags();
 	const auto chatId = ChatId(reader.read<MTPInputChannel>());
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"CHANNEL_INVALID"_q);
 		return;
 	}
@@ -473,7 +484,7 @@ void SetAvailableReactions(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputPeer>());
 	const auto reactions = reader.read<MTPChatReactions>();
 	const auto limit = (flags & (1 << 0)) ? reader.read<MTPint>().v : 0;
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"PEER_ID_INVALID"_q);
 		return;
 	}
@@ -484,8 +495,12 @@ void SetAvailableReactions(const Context &context, Reader &reader) {
 		setting.insert("type", u"all"_q);
 	}, [&](const MTPDchatReactionsSome &data) {
 		auto ids = QJsonArray();
+		const auto isChannel = Community::IsChannelWireId(chatId);
 		for (const auto &reaction : data.vreactions().v) {
-			if (const auto id = Reactions::CatalogIdFor(context.session.get(), reaction)) {
+			const auto id = isChannel
+				? Reactions::ChannelCatalogIdFor(context.session.get(), reaction)
+				: Reactions::CatalogIdFor(context.session.get(), reaction);
+			if (id) {
 				ids.push_back(double(id));
 			}
 		}
@@ -507,7 +522,7 @@ void CheckUsername(const Context &context, Reader &reader) {
 	}
 	auto query = QUrlQuery();
 	query.addQueryItem(u"name"_q, name);
-	if (chatId > 0) {
+	if (chatId != 0) {
 		query.addQueryItem(u"chat_id"_q, QString::number(chatId));
 	}
 	const auto answer = context.answer;
@@ -541,7 +556,7 @@ void SetUsername(const Context &context, qint64 chatId, const QString &name) {
 void UpdateUsername(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputChannel>());
 	const auto name = qs(reader.read<MTPstring>());
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"CHANNEL_INVALID"_q);
 		return;
 	}
@@ -550,7 +565,7 @@ void UpdateUsername(const Context &context, Reader &reader) {
 
 void DeactivateAllUsernames(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputChannel>());
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"CHANNEL_INVALID"_q);
 		return;
 	}
@@ -564,7 +579,7 @@ void AcceptUsernames(const Context &context, Reader &) {
 void InviteToChannel(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputChannel>());
 	const auto users = reader.read<MTPVector<MTPInputUser>>();
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"CHANNEL_INVALID"_q);
 		return;
 	}
@@ -589,7 +604,7 @@ void EditBanned(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputChannel>());
 	const auto userId = UserIdOf(reader.read<MTPInputPeer>(), context.me);
 	const auto rights = reader.read<MTPChatBannedRights>();
-	if (!reader.ok() || chatId <= 0 || userId <= 0) {
+	if (!reader.ok() || chatId == 0 || userId <= 0) {
 		context.answer.fail(u"PARTICIPANT_ID_INVALID"_q);
 		return;
 	}
@@ -611,7 +626,7 @@ void EditBanned(const Context &context, Reader &reader) {
 
 void JoinChannel(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputChannel>());
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"CHANNEL_INVALID"_q);
 		return;
 	}
@@ -639,7 +654,7 @@ void JoinChannel(const Context &context, Reader &reader) {
 
 void LeaveChannel(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputChannel>());
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"CHANNEL_INVALID"_q);
 		return;
 	}
@@ -659,7 +674,7 @@ void LeaveChannel(const Context &context, Reader &reader) {
 
 void DeleteChannel(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputChannel>());
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"CHANNEL_INVALID"_q);
 		return;
 	}
@@ -703,13 +718,13 @@ void ResolveUsername(const Context &context, Reader &reader) {
 		}
 		const auto chat = data.value("chat").toObject();
 		const auto chatId = chat.value("id").toVariant().toLongLong();
-		if (chatId <= 0) {
+		if (chatId == 0) {
 			answer.fail(u"USERNAME_NOT_OCCUPIED"_q);
 			return;
 		}
 		bridge->applyCommunityChat(chat, data.value("member").toBool());
 		answer.done(MTP_contacts_resolvedPeer(
-			MTP_peerChannel(MTP_long(chatId)),
+			MTP_peerChannel(MTP_long(qint64(Community::ChannelIdFromWireId(chatId).bare))),
 			MTP_vector<MTPChat>(),
 			MTP_vector<MTPUser>()));
 	});
@@ -718,7 +733,7 @@ void ResolveUsername(const Context &context, Reader &reader) {
 void ExportChatInvite(const Context &context, Reader &reader) {
 	[[maybe_unused]] const auto flags = reader.flags();
 	const auto chatId = ChatId(reader.read<MTPInputPeer>());
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"PEER_ID_INVALID"_q);
 		return;
 	}
@@ -742,7 +757,7 @@ void GetMessagesViews(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputPeer>());
 	const auto ids = reader.read<MTPVector<MTPint>>();
 	const auto increment = mtpIsTrue(reader.read<MTPBool>());
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"PEER_ID_INVALID"_q);
 		return;
 	}
@@ -796,7 +811,7 @@ void NoRecommendations(const Context &context, Reader &) {
 void GetRichMessage(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputPeer>());
 	const auto id = reader.read<MTPint>().v;
-	if (!reader.ok() || chatId <= 0 || id <= 0) {
+	if (!reader.ok() || chatId == 0 || id <= 0) {
 		context.answer.fail(u"MESSAGE_ID_INVALID"_q);
 		return;
 	}
@@ -807,7 +822,7 @@ void GetRichMessage(const Context &context, Reader &reader) {
 			answer.fail(u"CHANNEL_INVALID"_q);
 			return;
 		}
-		const auto peer = peerFromChannel(ChannelId(chatId));
+		const auto peer = peerFromChannel(Community::ChannelIdFromWireId(chatId));
 		const auto history = bridge->session().data().history(peer);
 		auto messages = QVector<MTPMessage>();
 		if (const auto prepared = bridge->prepareAnswerMessage(history, data)) {
@@ -824,7 +839,7 @@ void GetRichMessage(const Context &context, Reader &reader) {
 void GetDiscussionMessage(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputPeer>());
 	const auto postId = reader.read<MTPint>().v;
-	if (!reader.ok() || chatId <= 0 || postId <= 0) {
+	if (!reader.ok() || chatId == 0 || postId <= 0) {
 		context.answer.fail(u"MSG_ID_INVALID"_q);
 		return;
 	}
@@ -835,8 +850,9 @@ void GetDiscussionMessage(const Context &context, Reader &reader) {
 			answer.fail(u"CHANNEL_INVALID"_q);
 			return;
 		}
-		const auto discussionId = chatId + kPersonalDiscussionShift;
-		const auto discussionHistory = bridge->session().data().history(peerFromChannel(ChannelId(discussionId)));
+		const auto discussionCh = Community::DiscussionChannelIdFromWireId(chatId);
+		const auto discussionId = qint64(discussionCh.bare);
+		const auto discussionHistory = bridge->session().data().history(peerFromChannel(discussionCh));
 		auto post = data.value("post").toObject();
 		post.insert("id", data.value("root_id"));
 		post.insert("chat_id", discussionId);
@@ -867,15 +883,13 @@ void GetDiscussionMessage(const Context &context, Reader &reader) {
 }
 
 void GetReplies(const Context &context, Reader &reader) {
-	const auto rawId = ChatId(reader.read<MTPInputPeer>());
-	const auto rootId = reader.read<MTPint>().v;
+	const auto chatId = ChatId(reader.read<MTPInputPeer>());
+	const auto postId = reader.read<MTPint>().v;
 	const auto offsetId = reader.read<MTPint>().v;
 	[[maybe_unused]] const auto offsetDate = reader.read<MTPint>().v;
 	const auto addOffset = reader.read<MTPint>().v;
 	const auto limit = std::clamp(reader.read<MTPint>().v, 1, 100);
-	const auto chatId = (rawId > kPersonalDiscussionShift) ? (rawId - kPersonalDiscussionShift) : rawId;
-	const auto postId = (rootId > 1 && (rootId % 2 == 1)) ? ((rootId - 1) / 2) : rootId;
-	if (!reader.ok() || chatId <= 0 || postId <= 0) {
+	if (!reader.ok() || chatId == 0 || postId <= 0) {
 		context.answer.fail(u"MSG_ID_INVALID"_q);
 		return;
 	}
@@ -897,8 +911,9 @@ void GetReplies(const Context &context, Reader &reader) {
 		for (const auto &entry : data.value("users").toArray()) {
 			bridge->ensureUser(entry.toObject(), false);
 		}
-		const auto discussionId = chatId + kPersonalDiscussionShift;
-		const auto discussionHistory = bridge->session().data().history(peerFromChannel(ChannelId(discussionId)));
+		const auto discussionCh = Community::DiscussionChannelIdFromWireId(chatId);
+		const auto discussionId = qint64(discussionCh.bare);
+		const auto discussionHistory = bridge->session().data().history(peerFromChannel(discussionCh));
 		auto messages = QVector<MTPMessage>();
 		const auto items = data.value("items").toArray();
 		for (auto i = items.size(); i > 0; --i) {
@@ -921,12 +936,10 @@ void GetReplies(const Context &context, Reader &reader) {
 }
 
 void ReadDiscussion(const Context &context, Reader &reader) {
-	const auto rawId = ChatId(reader.read<MTPInputPeer>());
-	const auto rootId = reader.read<MTPint>().v;
+	const auto chatId = ChatId(reader.read<MTPInputPeer>());
+	const auto postId = reader.read<MTPint>().v;
 	const auto readMaxId = reader.read<MTPint>().v;
-	const auto chatId = (rawId > kPersonalDiscussionShift) ? (rawId - kPersonalDiscussionShift) : rawId;
-	const auto postId = (rootId > 1 && (rootId % 2 == 1)) ? ((rootId - 1) / 2) : rootId;
-	if (!reader.ok() || chatId <= 0 || postId <= 0 || readMaxId <= 0) {
+	if (!reader.ok() || chatId == 0 || postId <= 0 || readMaxId <= 0) {
 		context.answer.done(MTP_boolTrue());
 		return;
 	}
@@ -948,7 +961,7 @@ void ReadDiscussion(const Context &context, Reader &reader) {
 
 void GetWelcomeMessages(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputPeer>());
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"PEER_ID_INVALID"_q);
 		return;
 	}
@@ -993,7 +1006,7 @@ void SendWelcome(const Context &context, Reader &reader) {
 	const auto entities = (flags & (1 << 1))
 		? reader.read<MTPVector<MTPMessageEntity>>()
 		: MTPVector<MTPMessageEntity>();
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"PEER_ID_INVALID"_q);
 		return;
 	}
@@ -1026,7 +1039,7 @@ void EditWelcome(const Context &context, Reader &reader) {
 	const auto entities = (flags & (1 << 1))
 		? reader.read<MTPVector<MTPMessageEntity>>()
 		: MTPVector<MTPMessageEntity>();
-	if (!reader.ok() || chatId <= 0 || id <= 0) {
+	if (!reader.ok() || chatId == 0 || id <= 0) {
 		context.answer.fail(u"MESSAGE_ID_INVALID"_q);
 		return;
 	}
@@ -1050,7 +1063,7 @@ void EditWelcome(const Context &context, Reader &reader) {
 void DeleteWelcome(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputPeer>());
 	const auto id = reader.read<MTPint>().v;
-	if (!reader.ok() || chatId <= 0 || id <= 0) {
+	if (!reader.ok() || chatId == 0 || id <= 0) {
 		context.answer.fail(u"MESSAGE_ID_INVALID"_q);
 		return;
 	}
@@ -1062,7 +1075,7 @@ void DeleteWelcome(const Context &context, Reader &reader) {
 
 void DeleteAllWelcome(const Context &context, Reader &reader) {
 	const auto chatId = ChatId(reader.read<MTPInputPeer>());
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"PEER_ID_INVALID"_q);
 		return;
 	}

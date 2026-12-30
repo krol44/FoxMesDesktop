@@ -28,6 +28,11 @@ using CatalogItem = StickerSets::Item;
 void SetAvailableCatalog(
 	not_null<Main::Session*> session,
 	const std::vector<CatalogItem> &items);
+void SetChannelAvailableCatalog(
+	not_null<Main::Session*> session,
+	const std::vector<CatalogItem> &items);
+[[nodiscard]] std::vector<CatalogItem> ChannelCatalog(
+	not_null<Main::Session*> session);
 void RegisterStandardEmojis(
 	not_null<Main::Session*> session,
 	const std::vector<std::pair<DocumentId, QString>> &items);
@@ -39,6 +44,9 @@ void RegisterStandardEmojis(
 	Main::Session *session,
 	const Data::ReactionId &id);
 [[nodiscard]] DocumentId CatalogIdFor(
+	Main::Session *session,
+	const MTPReaction &reaction);
+[[nodiscard]] DocumentId ChannelCatalogIdFor(
 	Main::Session *session,
 	const MTPReaction &reaction);
 [[nodiscard]] MTPReaction ToMTP(

@@ -10,6 +10,7 @@ This file is part of FoxMes Desktop.
 #include "core/application.h"
 #include "custom_backend/api_client.h"
 #include "custom_backend/native_bridge.h"
+#include "custom_backend/native_community.h"
 #include "custom_backend/native_mtp_router.h"
 #include "custom_backend/native_runtime.h"
 #include "data/data_channel.h"
@@ -173,7 +174,7 @@ struct Target {
 		MTP_flags(chatId
 			? MTPDupdateGroupCall::Flag::f_peer
 			: MTPDupdateGroupCall::Flags(0)),
-		chatId ? MTP_peerChannel(MTP_long(chatId)) : MTPPeer(),
+		chatId ? MTP_peerChannel(MTP_long(qint64(Community::ChannelIdFromWireId(chatId).bare))) : MTPPeer(),
 		ParseGroupCall(call));
 }
 
@@ -833,7 +834,7 @@ void SendEncryptedMessage(const Context &context, Reader &reader) {
 
 [[nodiscard]] qint64 ChatIdOf(const MTPInputPeer &peer) {
 	return peer.match([](const MTPDinputPeerChannel &data) {
-		return qint64(data.vchannel_id().v);
+		return Community::WireIdFromChannelId(ChannelId(data.vchannel_id().v));
 	}, [](const auto &) {
 		return qint64(0);
 	});
@@ -863,7 +864,7 @@ void CreateChatCall(const Context &context, Reader &reader) {
 	const auto scheduleDate = (flags & (1 << 1))
 		? reader.read<MTPint>().v
 		: 0;
-	if (!reader.ok() || chatId <= 0) {
+	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"PEER_ID_INVALID"_q);
 		return;
 	}
@@ -947,7 +948,7 @@ void ExportCallInvite(const Context &context, Reader &reader) {
 		? session->createInternalLinkFull(username
 			+ (channel->isBroadcast() ? u"?livestream"_q : u"?videochat"_q))
 		: session->createInternalLinkFull(
-			u"c/%1"_q.arg(peerToChannel(channel->id).bare));
+			u"c/%1"_q.arg(qAbs(Community::WireIdFromChannelId(peerToChannel(channel->id)))));
 	context.answer.done(MTP_phone_exportedGroupCallInvite(MTP_string(link)));
 }
 

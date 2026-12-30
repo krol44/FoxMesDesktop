@@ -4,6 +4,7 @@
 #include "custom_backend/api_client.h"
 #include "custom_backend/native_runtime.h"
 #include "custom_backend/native_bridge.h"
+#include "custom_backend/native_community.h"
 #include "base/flat_map.h"
 #include "base/unixtime.h"
 #include "data/data_channel.h"
@@ -62,7 +63,7 @@ void LoadCatalog(not_null<Main::Session*> session, Fn<void(bool)> done) {
 }
 
 PeerId MutationPeer(not_null<Main::Session*> session, qint64 chatId) {
-    return chatId ? peerFromChannel(ChannelId(chatId)) : session->user()->id;
+    return chatId ? peerFromChannel(Community::ChannelIdFromWireId(chatId)) : session->user()->id;
 }
 
 QString StatusPath(qint64 chatId) {
@@ -214,13 +215,13 @@ void Refresh(not_null<Main::Session*> session) {
 bool ApplyEvent(not_null<Main::Session*> session, const QString &type, const QJsonObject &value) {
     if (type != u"chat.decoration.updated"_q) return false;
     const auto id = PeerDecorationDto::Parse(value).chatId;
-    if (id > 0) {
+    if (id != 0) {
         if (const auto bridge = BridgeFor(session)) {
             auto chat = bridge->communityChat(id);
             if (!chat.isEmpty()) {
                 for (auto i = value.begin(); i != value.end(); ++i) if (i.key() != u"chat_id"_q) chat.insert(i.key(), i.value());
                 bridge->applyCommunityChat(chat);
-            } else Apply(session, session->data().channel(ChannelId(id)), value);
+            } else Apply(session, session->data().channel(Community::ChannelIdFromWireId(id)), value);
         }
     }
     return true;
@@ -247,7 +248,7 @@ void Intercept(not_null<MTP::Instance*> instance, mtpRequestId requestId, const 
     auto chosen = MTPEmojiStatus();
     if (type == mtpc_channels_updateEmojiStatus) {
         const auto channel = reader.read<MTPInputChannel>();
-        if (channel.type() == mtpc_inputChannel) chatId = channel.c_inputChannel().vchannel_id().v;
+        if (channel.type() == mtpc_inputChannel) chatId = Community::WireIdFromChannelId(ChannelId(channel.c_inputChannel().vchannel_id().v));
         if (!chatId) { answer.fail(u"CHANNEL_INVALID"_q); return; }
     }
     if (type == mtpc_account_updateEmojiStatus || type == mtpc_channels_updateEmojiStatus) {

@@ -187,7 +187,7 @@ void SaveChoice(not_null<PeerData*> peer, QJsonObject body) {
     const auto weak = base::make_weak(session);
     bridge->resolveChatId(history, [weak, body](qint64 chatId) {
         const auto strong = weak.get();
-        if (!strong || !BridgeFor(strong) || chatId <= 0) return;
+        if (!strong || !BridgeFor(strong) || chatId == 0) return;
         ClientFor(strong).setChatAppearance(chatId, body, [weak, chatId](QJsonDocument doc, QString error, int) {
             const auto strong = weak.get();
             if (!strong || !BridgeFor(strong)) return;

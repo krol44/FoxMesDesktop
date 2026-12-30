@@ -51,7 +51,7 @@ struct Target {
 		}
 		if (const auto bridge = BridgeFor(session)) {
 			if (const auto history = session->data().historyLoaded(peerFromUser(userId))) {
-				if (const auto chatId = bridge->chatIdFor(history); chatId > 0) {
+				if (const auto chatId = bridge->chatIdFor(history); chatId != 0) {
 					return { .path = u"/chats/%1/report"_q.arg(chatId) };
 				}
 			}

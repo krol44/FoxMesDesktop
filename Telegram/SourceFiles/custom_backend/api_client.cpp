@@ -932,6 +932,7 @@ void ApiClient::createReminderAlbum(
 }
 
 void ApiClient::updateReminder(
+        qint64 chatId,
         qint64 reminderId,
         const QString &text,
         const QJsonArray &entities,
@@ -950,18 +951,20 @@ void ApiClient::updateReminder(
     ApplySendOptions(body, options);
     jsonRequest(
         "PATCH",
-        QString("/reminders/%1").arg(reminderId),
+        (chatId != 0) ? QString("/chats/%1/reminders/%2").arg(chatId).arg(reminderId) : QString("/reminders/%1").arg(reminderId),
         QJsonDocument(body),
         std::move(done));
 }
 
 void ApiClient::deleteReminder(
+        qint64 chatId,
         qint64 reminderId,
         bool all,
         const QString &operationId,
         Callback done) {
-    auto path = QString("/reminders/%1?operation_id=%2")
-        .arg(reminderId)
+    auto path = ((chatId != 0)
+        ? QString("/chats/%1/reminders/%2?operation_id=%3").arg(chatId).arg(reminderId)
+        : QString("/reminders/%1?operation_id=%2").arg(reminderId))
         .arg(operationId);
     if (all) {
         path += u"&all=1"_q;
@@ -970,12 +973,13 @@ void ApiClient::deleteReminder(
 }
 
 void ApiClient::sendReminderNow(
+        qint64 chatId,
         qint64 reminderId,
         const QString &operationId,
         Callback done) {
     jsonRequest(
         "POST",
-        QString("/reminders/%1/send-now").arg(reminderId),
+        (chatId != 0) ? QString("/chats/%1/reminders/%2/send-now").arg(chatId).arg(reminderId) : QString("/reminders/%1/send-now").arg(reminderId),
         QJsonDocument(QJsonObject{ {"operation_id", operationId} }),
         std::move(done));
 }
@@ -994,7 +998,7 @@ void ApiClient::editMessage(
     if (!entities.isEmpty()) {
         body.insert("entities", entities);
     }
-    const auto path = (chatId > 0)
+    const auto path = (chatId != 0)
         ? QString("/chats/%1/messages/%2").arg(chatId).arg(messageId)
         : QString("/messages/%1").arg(messageId);
     jsonRequest("PATCH", path, QJsonDocument(body), std::move(done));
@@ -1022,7 +1026,7 @@ void ApiClient::editRichMessage(
         {"article", article},
         {"expected_revision", expectedRevision},
     };
-    const auto path = (chatId > 0)
+    const auto path = (chatId != 0)
         ? QString("/chats/%1/messages/%2").arg(chatId).arg(messageId)
         : QString("/messages/%1").arg(messageId);
     jsonRequest("PATCH", path, QJsonDocument(body), std::move(done));
@@ -1075,7 +1079,7 @@ void ApiClient::setReactions(
     for (const auto id : reactions) {
         ids.append(qint64(id));
     }
-    const auto path = (chatId > 0)
+    const auto path = (chatId != 0)
         ? QString("/chats/%1/messages/%2/reactions").arg(chatId).arg(messageId)
         : QString("/messages/%1/reactions").arg(messageId);
     jsonRequest("PUT", path, QJsonDocument(QJsonObject{
@@ -1349,7 +1353,7 @@ void ApiClient::searchMessages(
         Callback done) {
     QUrlQuery q;
     q.addQueryItem("q", query);
-    if (chatId > 0) q.addQueryItem("chat_id", QString::number(chatId));
+    if (chatId != 0) q.addQueryItem("chat_id", QString::number(chatId));
     if (before > 0) q.addQueryItem("before", QString::number(before));
     if (limit > 0) q.addQueryItem("limit", QString::number(limit));
     jsonRequest("GET", "/search/messages?" + q.toString(QUrl::FullyEncoded), {}, std::move(done));

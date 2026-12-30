@@ -32,6 +32,7 @@ struct State final {
     std::vector<Mtp::Answer> favoriteAnswers;
     bool favoriteLoading = false;
     std::vector<CatalogItem> catalog;
+    std::vector<CatalogItem> channelCatalog;
     int maxSelected = 3;
 
     std::vector<DocumentId> topUsage;
@@ -363,6 +364,30 @@ DocumentId CatalogIdFor(
         return CatalogIdFor(
             session,
             Data::ReactionId{ qs(reaction.c_reactionEmoji().vemoticon()) });
+    }
+    return 0;
+}
+
+DocumentId ChannelCatalogIdFor(
+        Main::Session *session,
+        const MTPReaction &reaction) {
+    if (reaction.type() == mtpc_reactionCustomEmoji) {
+        const auto id = DocumentId(reaction.c_reactionCustomEmoji().vdocument_id().v);
+        return (id > 0 && id < DocumentId(1000000)) ? id : 0;
+    } else if (reaction.type() == mtpc_reactionEmoji) {
+        const auto state = FindState(session);
+        if (!state) {
+            return 0;
+        }
+        const auto bare = BareEmoji(qs(reaction.c_reactionEmoji().vemoticon()));
+        if (bare.isEmpty()) {
+            return 0;
+        }
+        for (const auto &entry : state->channelCatalog) {
+            if (entry.id > 0 && entry.id < DocumentId(1000000) && BareEmoji(entry.emoji) == bare) {
+                return entry.id;
+            }
+        }
     }
     return 0;
 }
@@ -734,7 +759,7 @@ void Intercept(not_null<MTP::Instance*> instance, mtpRequestId requestId, const 
                     ? session->data().historyLoaded(resolvedPeer)
                     : nullptr;
                 const auto chatId = history ? bridge->chatIdFor(history) : 0;
-                if (chatId > 0) {
+                if (chatId != 0) {
                     if (isInteraction && messageId > 0) {
                         ClientFor(session).sendEmojiInteraction(
                             chatId,
@@ -805,7 +830,13 @@ QString AssetUrlFor(not_null<Main::Session*> session, DocumentId id) {
     if (!id) {
         return QString();
     }
-    for (const auto &entry : StateFor(session).catalog) {
+    const auto &state = StateFor(session);
+    for (const auto &entry : state.catalog) {
+        if (entry.id == id) {
+            return entry.url;
+        }
+    }
+    for (const auto &entry : state.channelCatalog) {
         if (entry.id == id) {
             return entry.url;
         }
@@ -822,6 +853,31 @@ QString EmojiFor(not_null<Main::Session*> session, DocumentId id) {
 
 rpl::producer<> CatalogChanged(not_null<Main::Session*> session) {
     return StateFor(session).catalogChanged.events();
+}
+
+void SetChannelAvailableCatalog(
+        not_null<Main::Session*> session,
+        const std::vector<CatalogItem> &items) {
+    auto entries = std::vector<CatalogItem>();
+    entries.reserve(items.size());
+    for (const auto &item : items) {
+        if (!item.id) {
+            continue;
+        }
+        entries.push_back(item);
+    }
+    auto &state = StateFor(session);
+    for (const auto &entry : entries) {
+        if (!entry.emoji.isEmpty()) {
+            state.emojiByDocumentId[entry.id] = entry.emoji;
+        }
+    }
+    state.channelCatalog = std::move(entries);
+    state.catalogChanged.fire({});
+}
+
+std::vector<CatalogItem> ChannelCatalog(not_null<Main::Session*> session) {
+    return StateFor(session).channelCatalog;
 }
 
 std::vector<CatalogItem> Catalog(not_null<Main::Session*> session) {

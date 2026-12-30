@@ -57,6 +57,21 @@ namespace {
 			? MTP_chatReactionsNone()
 			: MTP_chatReactionsSome(MTP_vector<MTPReaction>(list));
 	}
+	if (IsChannel(chat) || Number(chat, "discussion_of") != 0) {
+		const auto webCatalog = Reactions::ChannelCatalog(session);
+		if (!webCatalog.empty()) {
+			auto list = QVector<MTPReaction>();
+			list.reserve(int(webCatalog.size()));
+			for (const auto &item : webCatalog) {
+				if (item.id > 0) {
+					list.push_back(Reactions::ToMTP(session, item.id));
+				}
+			}
+			if (!list.isEmpty()) {
+				return MTP_chatReactionsSome(MTP_vector<MTPReaction>(list));
+			}
+		}
+	}
 	return MTP_chatReactionsAll(
 		MTP_flags(MTPDchatReactionsAll::Flag::f_allow_custom));
 }
@@ -122,7 +137,7 @@ MTPChat Channel(const QJsonObject &chat, qint64 me, bool member) {
 	if (channel && chat.value("signatures").toBool()) {
 		flags |= Flag::f_signatures;
 	}
-	if (Number(chat, "linked_chat_id") > 0) {
+	if (Number(chat, "linked_chat_id") != 0) {
 		flags |= Flag::f_has_link;
 	}
 	if (!call.isEmpty()) {
@@ -131,7 +146,8 @@ MTPChat Channel(const QJsonObject &chat, qint64 me, bool member) {
 			flags |= Flag::f_call_not_empty;
 		}
 	}
-	const auto id = Number(chat, "id");
+	const auto rawId = Number(chat, "id");
+	const auto id = qint64(ChannelIdFromWireId(rawId).bare);
 	return MTP_channel(
 		MTP_flags(flags),
 		MTP_long(id),
@@ -203,13 +219,16 @@ MTPChatFull ChannelFull(
 	if (chat.value("has_welcome_messages").toBool()) {
 		flags |= Flag::f_has_welcome_messages;
 	}
-	const auto linkedChatId = Number(chat, "linked_chat_id");
+	const auto linkedRaw = Number(chat, "linked_chat_id");
+	const auto linkedChatId = (linkedRaw != 0)
+		? qint64(ChannelIdFromWireId(linkedRaw).bare)
+		: qint64(0);
 	if (linkedChatId > 0) {
 		flags |= Flag::f_linked_chat_id;
 	}
 	return MTP_channelFull(
 		MTP_flags(flags),
-		MTP_long(Number(chat, "id")),
+		MTP_long(qint64(ChannelIdFromWireId(Number(chat, "id")).bare)),
 		MTP_string(chat.value("about").toString()),
 		MTP_int(chat.value("participants_count").toInt()),
 		MTP_int(1),

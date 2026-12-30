@@ -3,6 +3,7 @@ This file is part of FoxMes Desktop.
 */
 #pragma once
 
+#include "data/data_peer_id.h"
 #include "mtproto/core_types.h"
 
 #include <QtCore/QJsonObject>
@@ -14,6 +15,66 @@ class Session;
 
 namespace CustomBackend::Community {
 
+inline constexpr uint64_t kChannelPeerBit = uint64_t(1) << 41;
+inline constexpr uint64_t kChannelDiscussionBit = uint64_t(1) << 42;
+inline constexpr uint64_t kChannelIdMask = (uint64_t(1) << 40) - 1;
+
+[[nodiscard]] inline bool IsChannelWireId(qint64 wireId) {
+	return wireId < 0;
+}
+
+[[nodiscard]] inline ChannelId ChannelIdFromWireId(qint64 wireId) {
+	if (wireId < 0) {
+		return ChannelId(kChannelPeerBit | (uint64_t(-wireId) & kChannelIdMask));
+	}
+	return ChannelId(uint64_t(wireId));
+}
+
+[[nodiscard]] inline ChannelId DiscussionChannelIdFromWireId(qint64 wireId) {
+	if (wireId < 0) {
+		return ChannelId(kChannelDiscussionBit | (uint64_t(-wireId) & kChannelIdMask));
+	}
+	return ChannelId(kChannelDiscussionBit | (uint64_t(wireId) & kChannelIdMask));
+}
+
+[[nodiscard]] inline bool IsChannelDiscussionId(ChannelId id) {
+	return (id.bare & kChannelDiscussionBit) != 0;
+}
+
+[[nodiscard]] inline bool IsTaggedChannelId(ChannelId id) {
+	return (id.bare & kChannelPeerBit) != 0;
+}
+
+[[nodiscard]] inline qint64 WireIdFromChannelId(ChannelId id) {
+	if (id.bare == 0) {
+		return 0;
+	}
+	if ((id.bare & kChannelPeerBit) != 0) {
+		return -qint64(id.bare & kChannelIdMask);
+	}
+	if ((id.bare & kChannelDiscussionBit) != 0) {
+		return -qint64(id.bare & kChannelIdMask);
+	}
+	return qint64(id.bare);
+}
+
+[[nodiscard]] inline qint64 ParentWireIdFromDiscussion(ChannelId id) {
+	return IsChannelDiscussionId(id) ? WireIdFromChannelId(id) : 0;
+}
+
+[[nodiscard]] inline qint64 ChannelTopicIdFromMsgId(MsgId msgId) {
+	return (msgId.bare >= 16) ? (msgId.bare / 16) : msgId.bare;
+}
+
+[[nodiscard]] inline PeerId ResolveDiscussionShowPeer(PeerId peerId) {
+	if (peerIsChannel(peerId)) {
+		const auto ch = peerToChannel(peerId);
+		if (IsChannelDiscussionId(ch)) {
+			return peerFromChannel(ChannelIdFromWireId(WireIdFromChannelId(ch)));
+		}
+	}
+	return peerId;
+}
 
 [[nodiscard]] bool IsCommunity(const QJsonObject &chat);
 [[nodiscard]] bool IsChannel(const QJsonObject &chat);

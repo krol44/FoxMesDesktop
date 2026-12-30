@@ -179,7 +179,7 @@ void Save(not_null<PeerData*> peer, const QString &emoticon) {
 	const auto weak = base::make_weak(session);
 	bridge->resolveChatId(history, [weak, emoticon](qint64 chatId) {
 		const auto strong = weak.get();
-		if (!strong || chatId <= 0 || !BridgeFor(strong)) {
+		if (!strong || chatId == 0 || !BridgeFor(strong)) {
 			return;
 		}
         ClientFor(strong).setChatAppearance(chatId, QJsonObject{
