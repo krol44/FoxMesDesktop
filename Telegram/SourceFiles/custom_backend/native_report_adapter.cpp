@@ -2,6 +2,7 @@
 
 #include "custom_backend/api_client.h"
 #include "custom_backend/native_bridge.h"
+#include "custom_backend/native_community.h"
 #include "custom_backend/native_mtp_router.h"
 #include "custom_backend/native_runtime.h"
 #include "data/data_session.h"
@@ -33,17 +34,17 @@ struct Target {
 		not_null<Main::Session*> session,
 		const MTPInputPeer &peer) {
 	return peer.match([&](const MTPDinputPeerChannel &data) -> Target {
-		const auto rawId = qint64(data.vchannel_id().v);
-		if (rawId <= 0) {
+		const auto wireId = Community::WireIdFromChannelId(ChannelId(data.vchannel_id().v));
+		if (wireId == 0) {
 			return {};
 		}
-		return { .path = u"/chats/%1/report"_q.arg(rawId) };
+		return { .path = u"/chats/%1/report"_q.arg(wireId) };
 	}, [&](const MTPDinputPeerChannelFromMessage &data) -> Target {
-		const auto rawId = qint64(data.vchannel_id().v);
-		if (rawId <= 0) {
+		const auto wireId = Community::WireIdFromChannelId(ChannelId(data.vchannel_id().v));
+		if (wireId == 0) {
 			return {};
 		}
-		return { .path = u"/chats/%1/report"_q.arg(rawId) };
+		return { .path = u"/chats/%1/report"_q.arg(wireId) };
 	}, [&](const MTPDinputPeerUser &data) -> Target {
 		const auto userId = qint64(data.vuser_id().v);
 		if (userId <= 0) {
@@ -70,17 +71,17 @@ struct Target {
 
 [[nodiscard]] Target ResolveChannelTarget(const MTPInputChannel &channel) {
 	return channel.match([](const MTPDinputChannel &data) -> Target {
-		const auto rawId = qint64(data.vchannel_id().v);
-		if (rawId <= 0) {
+		const auto wireId = Community::WireIdFromChannelId(ChannelId(data.vchannel_id().v));
+		if (wireId == 0) {
 			return {};
 		}
-		return { .path = u"/chats/%1/report"_q.arg(rawId) };
+		return { .path = u"/chats/%1/report"_q.arg(wireId) };
 	}, [](const MTPDinputChannelFromMessage &data) -> Target {
-		const auto rawId = qint64(data.vchannel_id().v);
-		if (rawId <= 0) {
+		const auto wireId = Community::WireIdFromChannelId(ChannelId(data.vchannel_id().v));
+		if (wireId == 0) {
 			return {};
 		}
-		return { .path = u"/chats/%1/report"_q.arg(rawId) };
+		return { .path = u"/chats/%1/report"_q.arg(wireId) };
 	}, [](const MTPDinputChannelEmpty &) -> Target {
 		return {};
 	});

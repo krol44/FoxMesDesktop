@@ -154,7 +154,6 @@ public:
         Data::LoadDirection direction,
         Callback done);
     void message(qint64 chatId, qint64 messageId, Callback done);
-	void messageById(qint64 messageId, Callback done);
     void sendMessage(
         qint64 chatId,
         const QString &text,

@@ -3908,6 +3908,26 @@ void NativeBridge::applyMessageReactions(
             }
         }
     }
+    if (message.value("preserve_chosen").toBool()) {
+        auto localChosen = std::vector<DocumentId>();
+        for (const auto &chosen : item->chosenReactions()) {
+            if (const auto cid = Reactions::ChannelCatalogIdFor(_session, Data::ReactionToMTP(chosen))) {
+                localChosen.push_back(cid);
+            } else if (const auto id = Reactions::CatalogIdFor(_session, chosen)) {
+                localChosen.push_back(id);
+            }
+        }
+        if (!localChosen.empty()) {
+            for (auto index = 0; index != reactionsArray.size(); ++index) {
+                auto reaction = reactionsArray[index].toObject();
+                const auto eid = DocumentId(reaction.value("emoji_id").toVariant().toLongLong());
+                if (eid > 0 && std::find(localChosen.begin(), localChosen.end(), eid) != localChosen.end()) {
+                    reaction.insert("chosen", true);
+                    reactionsArray[index] = reaction;
+                }
+            }
+        }
+    }
     const auto reactions = Reactions::Build(
         _session,
         reactionsArray,
@@ -6618,19 +6638,22 @@ void NativeBridge::dispatchReactionReplace(History *history, qint64 messageId) {
     const auto isChannelScope = Community::IsChannelWireId(chatId) || isDiscussion;
     auto sent = state.desired;
     if (isChannelScope && !sent.empty()) {
-        const auto parentWireId = isDiscussion
-            ? Community::ParentWireIdFromDiscussion(ChannelId(uint64_t(chatId)))
-            : chatId;
-        const auto reactionsObj = communityChat(parentWireId).value("reactions").toObject();
-        const auto reactionsType = reactionsObj.value("type").toString();
-        if (reactionsType == u"none"_q) {
+        // Channel post reaction policy (none/some) applies to channel posts only;
+        // discussion comments always allow any emojis-web reaction (< 1_000_000).
+        const auto reactionsObj = !isDiscussion
+            ? communityChat(chatId).value("reactions").toObject()
+            : QJsonObject();
+        const auto reactionsType = !isDiscussion
+            ? reactionsObj.value("type").toString()
+            : QString();
+        if (!isDiscussion && reactionsType == u"none"_q) {
             sent.clear();
             state.desired.clear();
             _reactionReplace.erase(it);
             return;
         }
         auto allowedSome = std::vector<DocumentId>();
-        if (reactionsType == u"some"_q) {
+        if (!isDiscussion && reactionsType == u"some"_q) {
             for (const auto &entry : reactionsObj.value("ids").toArray()) {
                 const auto allowedId = DocumentId(entry.toVariant().toLongLong());
                 if (allowedId > 0 && allowedId < DocumentId(1000000)) {
@@ -6643,7 +6666,7 @@ void NativeBridge::dispatchReactionReplace(History *history, qint64 messageId) {
         bool droppedDisallowed = false;
         for (const auto id : sent) {
             if (id > 0 && id < DocumentId(1000000)) {
-                if (reactionsType == u"some"_q
+                if (!isDiscussion && reactionsType == u"some"_q
                     && std::find(allowedSome.begin(), allowedSome.end(), id) == allowedSome.end()) {
                     droppedDisallowed = true;
                     continue;
@@ -6654,7 +6677,7 @@ void NativeBridge::dispatchReactionReplace(History *history, qint64 messageId) {
             }
         }
         if (filtered.empty() && droppedDisallowed) {
-            if (reactionsType == u"some"_q) {
+            if (!isDiscussion && reactionsType == u"some"_q) {
                 if (!allowedSome.empty()) {
                     filtered.push_back(allowedSome.front());
                 }
@@ -6792,8 +6815,10 @@ void NativeBridge::searchMessages(
         qint64 before,
         int limit,
         std::function<void(std::vector<int32_t>, bool hasMore, int total)> done) {
-    const auto chatId = chatIdFor(history);
-    if (!history || !chatId || query.trimmed().isEmpty()) {
+    const auto chatId = historyChatIdFor(history);
+    if (!history || !chatId
+        || (chatId > 0 && Community::IsChannelDiscussionId(ChannelId(uint64_t(chatId))))
+        || query.trimmed().isEmpty()) {
         if (done) done({}, false, 0);
         return;
     }
@@ -6845,8 +6870,9 @@ void NativeBridge::searchAllChats(
         if (done) done({});
         return;
     }
-    const auto chatId = inHistory ? chatIdFor(inHistory) : qint64(0);
-    if (inHistory && !chatId) {
+    const auto chatId = inHistory ? historyChatIdFor(inHistory) : qint64(0);
+    if (inHistory && (!chatId
+        || (chatId > 0 && Community::IsChannelDiscussionId(ChannelId(uint64_t(chatId)))))) {
         if (done) done({});
         return;
     }
@@ -6874,7 +6900,11 @@ void NativeBridge::searchAllChats(
             if (!entry.isObject()) continue;
             const auto message = entry.toObject();
             const auto chat = message.value("chat_id").toVariant().toLongLong();
-            const auto history = weak->historyForChat(chat);
+            auto history = weak->historyForChat(chat);
+            if (!history && Community::IsChannelWireId(chat)) {
+                history = weak->_session->data().historyLoaded(
+                    peerFromChannel(Community::ChannelIdFromWireId(chat)));
+            }
             if (!history) continue;
             auto prepared = weak->prepareMessage(history, message, {}, false);
             if (!prepared) continue;
@@ -6916,7 +6946,11 @@ void NativeBridge::requestGlobalMedia(
             if (!entry.isObject()) continue;
             const auto message = entry.toObject();
             const auto chat = message.value("chat_id").toVariant().toLongLong();
-            const auto history = weak->historyForChat(chat);
+            auto history = weak->historyForChat(chat);
+            if (!history && Community::IsChannelWireId(chat)) {
+                history = weak->_session->data().historyLoaded(
+                    peerFromChannel(Community::ChannelIdFromWireId(chat)));
+            }
             if (!history) continue;
             const auto item = weak->applyMessage(history, message, false);
             if (!item) continue;
@@ -7400,7 +7434,12 @@ void NativeBridge::handleEvent(const QJsonObject &event) {
         const auto postId = data.value("post_id").toVariant().toLongLong();
         const auto readMaxId = data.value("read_max_id").toInt();
         if (chatId != 0 && postId > 0 && postId <= INT32_MAX && readMaxId > 0) {
-            if (const auto parentHistory = historyForChatId(chatId)) {
+            auto parentHistory = historyForChatId(chatId);
+            if (!parentHistory && Community::IsChannelWireId(chatId)) {
+                parentHistory = _session->data().historyLoaded(
+                    peerFromChannel(Community::ChannelIdFromWireId(chatId)));
+            }
+            if (parentHistory) {
                 if (const auto postItem = _session->data().message(
                         parentHistory->peer,
                         MsgId(int32(postId)))) {
@@ -7472,9 +7511,22 @@ void NativeBridge::handleEvent(const QJsonObject &event) {
             }
         }
     } else if (type == u"message.deleted"_q) {
-        removeMessage(
-            data.value("chat_id").toVariant().toLongLong(),
-            data.value("id").toVariant().toLongLong());
+        const auto delChatId = data.value("chat_id").toVariant().toLongLong();
+        const auto ids = data.value("ids").toArray();
+        if (!ids.isEmpty()) {
+            for (const auto &entry : ids) {
+                removeMessage(delChatId, entry.toVariant().toLongLong());
+            }
+        } else {
+            const auto delMsgId = data.value("id").toVariant().toLongLong();
+            if (Community::IsChannelWireId(delChatId) && delMsgId > 0 && (delMsgId % 16) == 0) {
+                for (qint64 slot = 0; slot < 10; ++slot) {
+                    removeMessage(delChatId, delMsgId + slot);
+                }
+            } else {
+                removeMessage(delChatId, delMsgId);
+            }
+        }
 	} else if (type == u"message.delivered"_q) {
     } else if (type == u"read.updated"_q) {
         const auto chatId = data.value("chat_id").toVariant().toLongLong();

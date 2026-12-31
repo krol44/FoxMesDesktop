@@ -193,9 +193,29 @@ void MergeProfile(const Context &context, const QJsonObject &profile) {
 
 
 void GetFullChannel(const Context &context, Reader &reader) {
-	const auto chatId = ChatId(reader.read<MTPInputChannel>());
+	const auto input = reader.read<MTPInputChannel>();
+	const auto rawCh = RawChannelId(input);
+	const auto chatId = ChatId(input);
 	if (!reader.ok() || chatId == 0) {
 		context.answer.fail(u"CHANNEL_INVALID"_q);
+		return;
+	}
+	if (rawCh && Community::IsChannelDiscussionId(rawCh)) {
+		const auto bridge = BridgeOf(context);
+		if (!bridge) {
+			context.answer.fail(u"CHANNEL_INVALID"_q);
+			return;
+		}
+		const auto parentWireId = Community::ParentWireIdFromDiscussion(rawCh);
+		const auto parent = bridge->communityChat(parentWireId);
+		QJsonObject discussionChat;
+		discussionChat.insert("id", qint64(rawCh.bare));
+		discussionChat.insert("type", u"group"_q);
+		discussionChat.insert("discussion_of", parentWireId);
+		discussionChat.insert("linked_chat_id", parentWireId);
+		discussionChat.insert("participants_count", parent.value("participants_count").toInt());
+		context.answer.done(FullFor(context, bridge, discussionChat));
+		Reapply(context, qint64(rawCh.bare));
 		return;
 	}
 	const auto answer = context.answer;
@@ -391,7 +411,7 @@ void CreateChannel(const Context &context, Reader &reader) {
 			bridge->applyCommunityChat(chat);
 		}
 		answer.done(Updates(
-			{ MTP_updateChannel(MTP_long(chatId)) },
+			{ MTP_updateChannel(MTP_long(qint64(Community::ChannelIdFromWireId(chatId).bare))) },
 			{ Community::Channel(chat, me) }));
 		Reapply(context, chatId);
 	});
@@ -639,7 +659,7 @@ void JoinChannel(const Context &context, Reader &reader) {
 			bridge->applyCommunityChat(chat);
 		}
 		answer.done(MTP_messages_chatInviteJoinResultOk(Updates(
-			{ MTP_updateChannel(MTP_long(chatId)) },
+			{ MTP_updateChannel(MTP_long(qint64(Community::ChannelIdFromWireId(chatId).bare))) },
 			{ Community::Channel(chat, me) })));
 		Reapply(context, chatId);
 	}, [](QString type) {

@@ -1,4 +1,4 @@
-FoxMes Desktop 1.14.7. Cross-platform FoxMes Desktop release for Windows x64, macOS 13+ on Apple silicon, and Linux x86_64 and arm64.
+FoxMes Desktop 1.14.8. Cross-platform FoxMes Desktop release for Windows x64, macOS 13+ on Apple silicon, and Linux x86_64 and arm64.
 
 ## Removing the quarantine
 

@@ -637,14 +637,6 @@ void ApiClient::message(qint64 chatId, qint64 messageId, Callback done) {
     jsonRequest("GET", QString("/chats/%1/messages/%2").arg(chatId).arg(messageId), {}, std::move(done));
 }
 
-void ApiClient::messageById(qint64 messageId, Callback done) {
-	jsonRequest(
-		"GET",
-		QString("/messages/%1").arg(messageId),
-		{},
-		std::move(done));
-}
-
 void ApiClient::sendMessage(
         qint64 chatId,
         const QString &text,
