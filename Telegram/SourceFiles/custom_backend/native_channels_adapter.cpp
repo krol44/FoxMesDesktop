@@ -750,6 +750,54 @@ void ResolveUsername(const Context &context, Reader &reader) {
 	});
 }
 
+void ExportMessageLink(const Context &context, Reader &reader) {
+	[[maybe_unused]] const auto flags = reader.flags();
+	const auto rawCh = RawChannelId(reader.read<MTPInputChannel>());
+	const auto id = reader.read<MTPint>().v;
+	if (!reader.ok() || rawCh.bare == 0 || id <= 0) {
+		context.answer.fail(u"MESSAGE_ID_INVALID"_q);
+		return;
+	}
+	const auto chatId = Community::WireIdFromChannelId(rawCh);
+	const auto bridge = BridgeOf(context);
+	if (!bridge || !Community::IsChannelWireId(chatId)) {
+		context.answer.fail(u"CHANNEL_INVALID"_q);
+		return;
+	}
+	if (Community::IsChannelDiscussionId(rawCh)
+			&& Community::CommentIdFromDiscussionMsgId(MsgId(id)) > 0) {
+		context.answer.fail(u"MESSAGE_ID_INVALID"_q);
+		return;
+	}
+	if (bridge->hasCachedChannelPostSiteUrl(rawCh, MsgId(id))) {
+		const auto url = bridge->channelPostSiteUrl(rawCh, MsgId(id));
+		if (!url.isEmpty()) {
+			context.answer.done(MTP_exportedMessageLink(
+				MTP_string(url),
+				MTP_string(QString())));
+			return;
+		}
+	}
+	const auto answer = context.answer;
+	Request(context, "GET", ChatPath(chatId, u"/messages/%1"_q.arg(id)), {}, [=](QJsonObject data) {
+		auto url = data.value("site_url").toString().trimmed();
+		if (const auto b = BridgeOf(context)) {
+			if (!url.isEmpty()) {
+				b->cacheChannelPostSiteUrl(rawCh, MsgId(id), url);
+			} else {
+				url = b->channelPostSiteUrl(rawCh, MsgId(id));
+			}
+		}
+		if (url.isEmpty()) {
+			answer.fail(u"MESSAGE_ID_INVALID"_q);
+			return;
+		}
+		answer.done(MTP_exportedMessageLink(
+			MTP_string(url),
+			MTP_string(QString())));
+	});
+}
+
 void ExportChatInvite(const Context &context, Reader &reader) {
 	[[maybe_unused]] const auto flags = reader.flags();
 	const auto chatId = ChatId(reader.read<MTPInputPeer>());
@@ -938,6 +986,13 @@ void GetReplies(const Context &context, Reader &reader) {
 		const auto items = data.value("items").toArray();
 		for (auto i = items.size(); i > 0; --i) {
 			auto item = items[i - 1].toObject();
+			const auto commentId = item.value("id").toVariant().toLongLong();
+			if (commentId > 0 && commentId <= INT32_MAX) {
+				bridge->cacheDiscussionCommentPostId(
+					discussionCh,
+					MsgId(int32(commentId)),
+					MsgId(postId));
+			}
 			item.insert("chat_id", discussionId);
 			if (const auto prepared = bridge->prepareAnswerMessage(discussionHistory, item)) {
 				messages.push_back(*prepared);
@@ -1132,6 +1187,7 @@ using Handler = void(*)(const Context &, Reader &);
 	case mtpc_channels_deleteChannel: return DeleteChannel;
 	case mtpc_messages_getFutureChatCreatorAfterLeave: return FutureCreator;
 	case mtpc_contacts_resolveUsername: return ResolveUsername;
+	case mtpc_channels_exportMessageLink: return ExportMessageLink;
 	case mtpc_messages_exportChatInvite: return ExportChatInvite;
 	case mtpc_messages_getExportedChatInvites: return NoInvites;
 	case mtpc_messages_getAdminsWithInvites: return NoAdminsWithInvites;

@@ -2154,7 +2154,9 @@ void CopyPostLink(
 		return;
 	}
 	const auto inRepliesContext = (context == Context::Replies);
-	const auto forceNonPublicLink = !videoTimestamp && base::IsCtrlPressed();
+	const auto forceNonPublicLink = !CustomBackend::Enabled()
+		&& !videoTimestamp
+		&& base::IsCtrlPressed();
 	QGuiApplication::clipboard()->setText(
 		item->history()->session().api().exportDirectMessageLink(
 			item,
@@ -2181,7 +2183,7 @@ void CopyPostLink(
 		}
 		return channel->hasUsername();
 	}();
-	if (isPublicLink && !videoTimestamp) {
+	if (isPublicLink && !videoTimestamp && !CustomBackend::Enabled()) {
 		show->showToast({
 			.text = tr::lng_channel_public_link_copied(
 				tr::now, tr::bold

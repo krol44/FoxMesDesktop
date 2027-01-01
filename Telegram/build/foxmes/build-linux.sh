@@ -7,7 +7,7 @@ fi
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 source_root="${FOXMES_SOURCE_ROOT:-$(cd "$script_dir/../../.." && pwd)}"
 artifact_root="${FOXMES_ARTIFACT_ROOT:-$source_root/artifacts/linux}"
-version="1.14.8"
+version="1.14.9"
 linux_arch="${FOXMES_LINUX_ARCH:-$(uname -m)}"
 case "$linux_arch" in
   x86_64|amd64)

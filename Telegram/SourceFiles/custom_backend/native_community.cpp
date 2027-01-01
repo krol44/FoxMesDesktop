@@ -71,6 +71,10 @@ namespace {
 				return MTP_chatReactionsSome(MTP_vector<MTPReaction>(list));
 			}
 		}
+		// Never fall back to chat reactions (all + custom packs) for channels or
+		// discussion threads while the web-emoji catalog is loading; once
+		// GET /reactions completes, scheduleReactionsRefresh reapplies the list.
+		return MTP_chatReactionsNone();
 	}
 	return MTP_chatReactionsAll(
 		MTP_flags(MTPDchatReactionsAll::Flag::f_allow_custom));

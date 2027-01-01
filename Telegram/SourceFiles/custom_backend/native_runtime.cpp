@@ -7,6 +7,7 @@
 #include "custom_backend/native_wallpaper_adapter.h"
 #include "custom_backend/native_stickers_adapter.h"
 #include "custom_backend/native_sticker_sets_adapter.h"
+#include "custom_backend/native_speech_adapter.h"
 #include "custom_backend/native_streaming_loader.h"
 
 #include "base/algorithm.h"
@@ -342,7 +343,7 @@ bool IsOurHost(const QUrl &url) {
 }
 
 DownloadAuth AuthorizeDownload(Main::Session *session, const QUrl &url) {
-    if (!session || !IsOurHost(url)) {
+    if (!session || !IsOurHost(url) || Speech::IsPublicModelUrl(url)) {
         return {};
     }
     return DownloadAuth{

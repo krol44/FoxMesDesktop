@@ -201,6 +201,8 @@ PRIVATE
     custom_backend/native_channels_adapter.h
     custom_backend/native_report_adapter.cpp
     custom_backend/native_report_adapter.h
+    custom_backend/native_speech_adapter.cpp
+    custom_backend/native_speech_adapter.h
     custom_backend/native_community.cpp
     custom_backend/native_community.h
     custom_backend/native_rich_message.cpp

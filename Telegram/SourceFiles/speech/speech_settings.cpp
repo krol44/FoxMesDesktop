@@ -9,6 +9,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "core/application.h"
 #include "core/core_settings.h"
+#include "custom_backend/native_runtime.h"
+#include "custom_backend/native_speech_adapter.h"
 #include "data/data_peer_values.h"
 #include "main/main_session.h"
 #include "speech/speech_catalog.h"
@@ -32,6 +34,9 @@ constexpr auto kRememberedKey = std::string_view("speech.last_language");
 }
 
 [[nodiscard]] bool VoiceCloudInEffect(not_null<Main::Session*> session) {
+	if (CustomBackend::Enabled()) {
+		return CustomBackend::Speech::VoiceCloudInEffect(session);
+	}
 	return session->premium()
 		&& Core::App().settings().readPref<bool>(kVoiceCloudKey, true);
 }

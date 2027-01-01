@@ -1959,6 +1959,23 @@ ChannelData *NativeBridge::applyCommunityChat(
         return nullptr;
     }
     PeerStatuses::Apply(_session, channel, linked);
+    if (const auto existing = _communityChats.find(chatId);
+            existing != _communityChats.end()) {
+        const auto prevAlt = existing->second.value("site_alt").toString();
+        const auto nextAlt = linked.value("site_alt").toString();
+        if (!prevAlt.isEmpty()
+                && !nextAlt.isEmpty()
+                && prevAlt.compare(nextAlt, Qt::CaseInsensitive) != 0) {
+            for (auto it = _channelPostSiteUrls.begin();
+                    it != _channelPostSiteUrls.end(); ) {
+                if (it->first.chatId == chatId) {
+                    it = _channelPostSiteUrls.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+    }
     _communityChats[chatId] = linked;
     if (hasComments) {
         auto discussion = QJsonObject{
@@ -2222,6 +2239,8 @@ void NativeBridge::applyCommunityProfile(const QJsonObject &profile) {
             "title",
             "about",
             "username",
+            "site_alt",
+            "is_public",
             "photo_url",
             "photo_video_url",
             "photo_video_size",
@@ -2311,6 +2330,100 @@ QJsonArray NativeBridge::entitiesJson(
 QJsonObject NativeBridge::communityChat(qint64 chatId) const {
     const auto i = _communityChats.find(chatId);
     return (i != _communityChats.end()) ? i->second : QJsonObject();
+}
+
+QString NativeBridge::channelPostSiteUrl(
+        ChannelId channelId,
+        MsgId itemId,
+        MsgId commentId) const {
+    const auto wireId = Community::WireIdFromChannelId(channelId);
+    if (!Community::IsChannelWireId(wireId)) {
+        return QString();
+    }
+    const auto topicId = Community::ChannelTopicIdFromMsgId(itemId);
+    if (topicId <= 0) {
+        return QString();
+    }
+    QString url;
+    if (const auto it = _channelPostSiteUrls.find(SeenKey(wireId, topicId));
+            it != _channelPostSiteUrls.end()) {
+        url = it->second;
+    }
+    if (url.isEmpty()) {
+        const auto chat = communityChat(wireId);
+        auto alt = chat.value("site_alt").toString().trimmed();
+        if (alt.isEmpty()) {
+            alt = chat.value("username").toString().trimmed();
+        }
+        if (alt.isEmpty()) {
+            return QString();
+        }
+        if (alt.startsWith('@')) {
+            alt = alt.mid(1);
+        }
+        url = u"https://foxtail.ing/@%1/%2"_q.arg(alt).arg(topicId);
+    }
+    if (commentId) {
+        if (const auto commentNum = Community::CommentIdFromDiscussionMsgId(commentId);
+                commentNum > 0) {
+            url += u"#comment-%1"_q.arg(commentNum);
+        }
+    }
+    return url;
+}
+
+bool NativeBridge::hasCachedChannelPostSiteUrl(
+        ChannelId channelId,
+        MsgId itemId) const {
+    const auto wireId = Community::WireIdFromChannelId(channelId);
+    if (!Community::IsChannelWireId(wireId)) {
+        return false;
+    }
+    const auto topicId = Community::ChannelTopicIdFromMsgId(itemId);
+    if (topicId <= 0) {
+        return false;
+    }
+    const auto it = _channelPostSiteUrls.find(SeenKey(wireId, topicId));
+    return (it != _channelPostSiteUrls.end()) && !it->second.isEmpty();
+}
+
+void NativeBridge::cacheChannelPostSiteUrl(
+        ChannelId channelId,
+        MsgId itemId,
+        const QString &url) {
+    const auto trimmed = url.trimmed();
+    const auto wireId = Community::WireIdFromChannelId(channelId);
+    const auto topicId = Community::ChannelTopicIdFromMsgId(itemId);
+    if (trimmed.isEmpty() || !Community::IsChannelWireId(wireId) || topicId <= 0) {
+        return;
+    }
+    _channelPostSiteUrls[SeenKey(wireId, topicId)] = trimmed;
+}
+
+void NativeBridge::cacheDiscussionCommentPostId(
+        ChannelId channelId,
+        MsgId commentMsgId,
+        MsgId postMsgId) {
+    const auto wireId = Community::WireIdFromChannelId(channelId);
+    if (!Community::IsChannelWireId(wireId)
+            || Community::CommentIdFromDiscussionMsgId(commentMsgId) <= 0
+            || postMsgId <= 0
+            || Community::CommentIdFromDiscussionMsgId(postMsgId) > 0) {
+        return;
+    }
+    _discussionCommentPostIds[SeenKey(wireId, commentMsgId.bare)] = postMsgId;
+}
+
+MsgId NativeBridge::discussionCommentPostId(
+        ChannelId channelId,
+        MsgId commentMsgId) const {
+    const auto wireId = Community::WireIdFromChannelId(channelId);
+    if (!Community::IsChannelWireId(wireId)
+            || Community::CommentIdFromDiscussionMsgId(commentMsgId) <= 0) {
+        return MsgId();
+    }
+    const auto it = _discussionCommentPostIds.find(SeenKey(wireId, commentMsgId.bare));
+    return (it != _discussionCommentPostIds.end()) ? it->second : MsgId();
 }
 
 
@@ -3361,6 +3474,18 @@ std::optional<NativeBridge::PreparedMessage> NativeBridge::prepareMessage(
         _messageRevisions[SeenKey(chatId, messageId)] = qMax<qint64>(
             message.value("revision").toVariant().toLongLong(),
             1);
+        const auto siteUrl = message.value("site_url").toString().trimmed();
+        if (!siteUrl.isEmpty()) {
+            const auto wireId = Community::IsChannelWireId(chatId)
+                ? chatId
+                : Community::ParentWireIdFromDiscussion(ChannelId(uint64_t(chatId)));
+            if (Community::IsChannelWireId(wireId)) {
+                const auto topicId = Community::ChannelTopicIdFromMsgId(MsgId(int32(messageId)));
+                if (topicId > 0) {
+                    _channelPostSiteUrls[SeenKey(wireId, topicId)] = siteUrl;
+                }
+            }
+        }
     }
     return PreparedMessage{
         .mtp = std::move(mtp),
@@ -3628,7 +3753,10 @@ HistoryItem *NativeBridge::applyMessage(
 }
 
 void NativeBridge::queueDelivered(qint64 chatId, qint64 messageId) {
-    if (chatId == 0 || messageId <= 0) {
+    // Broadcast channels and synthetic discussion groups have no per-message delivery receipts.
+    if (chatId <= 0
+            || Community::IsChannelDiscussionId(ChannelId(uint64_t(chatId)))
+            || messageId <= 0) {
         return;
     }
     auto &ids = _pendingDelivered[chatId];
@@ -4336,7 +4464,7 @@ void NativeBridge::sendMessage(
                 "POST",
                 u"/chats/%1/posts/%2/comments"_q.arg(channelId).arg(postId),
                 payload,
-                [weak, history, discussionChatId](QJsonDocument doc, QString error, int) {
+                [weak, history, discussionChatId, postId](QJsonDocument doc, QString error, int) {
                     if (!weak || !error.isEmpty() || !doc.isObject()) {
                         return;
                     }
@@ -4346,6 +4474,13 @@ void NativeBridge::sendMessage(
                     }
                     auto msg = obj.value("message").toObject();
                     if (!msg.isEmpty()) {
+                        const auto commentId = msg.value("id").toVariant().toLongLong();
+                        if (commentId > 0 && commentId <= INT32_MAX && postId > 0 && postId <= INT32_MAX) {
+                            weak->cacheDiscussionCommentPostId(
+                                ChannelId(uint64_t(discussionChatId)),
+                                MsgId(int32(commentId)),
+                                MsgId(int32(postId)));
+                        }
                         msg.insert("chat_id", discussionChatId);
                         weak->applyMessage(history, msg, true, NewMessageType::Unread);
                         weak->_session->data().sendHistoryChangeNotifications();
@@ -7406,6 +7541,12 @@ void NativeBridge::handleEvent(const QJsonObject &event) {
                 if (data.value("deleted").toBool()) {
                     removeMessageFrom(discussionHistory, discussionId, commentId);
                 } else {
+                    if (postId > 0 && postId <= INT32_MAX) {
+                        cacheDiscussionCommentPostId(
+                            discussionCh,
+                            MsgId(int32(commentId)),
+                            MsgId(int32(postId)));
+                    }
                     msg.insert("chat_id", discussionId);
                     const auto kind = data.value("created").toBool()
                         ? NewMessageType::Unread

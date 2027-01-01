@@ -10,6 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/version.h"
+#include "custom_backend/native_runtime.h"
+#include "custom_backend/native_speech_adapter.h"
 #include "data/data_file_origin.h"
 #include "data/data_peer_values.h"
 #include "lang/lang_keys.h"
@@ -484,7 +486,9 @@ void Catalog::check() {
 		_guardUntil - crl::now());
 	if (delay > 0) {
 		_timer.callOnce(std::min(delay, crl::time(kListRefresh)));
-	} else if (_source->mtp().dcstate() != MTP::ConnectedState) {
+	} else if (CustomBackend::Enabled()
+		? !CustomBackend::Speech::CatalogConnected(_source)
+		: (_source->mtp().dcstate() != MTP::ConnectedState)) {
 		_timer.callOnce(kListRequestInterval);
 	} else {
 		send();

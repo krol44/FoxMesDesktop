@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_ai_compose_styles.h"
 
 #include "custom_backend/native_bridge.h"
+#include "custom_backend/native_community.h"
 #include "custom_backend/native_delete_adapter.h"
 #include "custom_backend/native_gifs_adapter.h"
 #include "custom_backend/native_stickers_adapter.h"
@@ -969,6 +970,45 @@ QString ApiWrap::exportDirectMessageLink(
 
 	const auto itemId = item->fullId();
 	const auto channel = item->history()->peer->asChannel();
+	if (CustomBackend::Enabled()) {
+		const auto rawCh = peerToChannel(channel->id);
+		if (CustomBackend::Community::IsTaggedChannelId(rawCh)
+				|| CustomBackend::Community::IsChannelDiscussionId(rawCh)) {
+			if (const auto bridge = CustomBackend::BridgeFor(&session())) {
+				auto postItemId = item->id;
+				auto commentId = MsgId();
+				if (CustomBackend::Community::IsChannelDiscussionId(rawCh)
+						&& CustomBackend::Community::CommentIdFromDiscussionMsgId(item->id) > 0) {
+					commentId = item->id;
+					if (const auto cachedRoot = bridge->discussionCommentPostId(rawCh, item->id)) {
+						postItemId = cachedRoot;
+					} else if (const auto rootId = item->replyToTop()
+							; rootId && CustomBackend::Community::CommentIdFromDiscussionMsgId(rootId) == 0) {
+						postItemId = rootId;
+					} else {
+						postItemId = MsgId();
+					}
+				}
+				auto url = postItemId
+					? bridge->channelPostSiteUrl(rawCh, postItemId, commentId)
+					: QString();
+				if (!url.isEmpty()) {
+					if (!commentId && !bridge->hasCachedChannelPostSiteUrl(rawCh, postItemId)) {
+						request(MTPchannels_ExportMessageLink(
+							MTP_flags(MTPchannels_ExportMessageLink::Flag(0)),
+							channel->inputChannel(),
+							MTP_int(postItemId)
+						)).send();
+					}
+					if (!inRepliesContext && !commentId && videoTimestamp.has_value()) {
+						const auto sep = (url.indexOf('?') >= 0) ? '&' : '?';
+						url += sep + u"t="_q + FormatVideoTimestamp(*videoTimestamp);
+					}
+					return url;
+				}
+			}
+		}
+	}
 	const auto fallback = [&] {
 		auto linkChannel = channel;
 		auto linkItemId = item->id;

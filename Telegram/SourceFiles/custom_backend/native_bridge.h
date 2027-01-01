@@ -387,6 +387,24 @@ public:
 		double videoStartTs = 0.,
 		std::function<void()> fail = nullptr);
 	[[nodiscard]] QJsonObject communityChat(qint64 chatId) const;
+	[[nodiscard]] QString channelPostSiteUrl(
+		ChannelId channelId,
+		MsgId itemId,
+		MsgId commentId = MsgId()) const;
+	[[nodiscard]] bool hasCachedChannelPostSiteUrl(
+		ChannelId channelId,
+		MsgId itemId) const;
+	void cacheChannelPostSiteUrl(
+		ChannelId channelId,
+		MsgId itemId,
+		const QString &url);
+	void cacheDiscussionCommentPostId(
+		ChannelId channelId,
+		MsgId commentMsgId,
+		MsgId postMsgId);
+	[[nodiscard]] MsgId discussionCommentPostId(
+		ChannelId channelId,
+		MsgId commentMsgId) const;
 
 	[[nodiscard]] Main::Session &session() const {
 		return *_session;
@@ -751,6 +769,8 @@ private:
 	rpl::variable<bool> _canCreateGroups = false;
 	rpl::variable<bool> _canCreateChannels = false;
 	std::unordered_map<qint64, QJsonObject> _communityChats;
+	std::unordered_map<MessageKey, QString, MessageKeyHash> _channelPostSiteUrls;
+	std::unordered_map<MessageKey, MsgId, MessageKeyHash> _discussionCommentPostIds;
 	std::unique_ptr<LiveUpdatesConnection> _liveUpdates;
 	rpl::lifetime _liveUpdatesLifetime;
 

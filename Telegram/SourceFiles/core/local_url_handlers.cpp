@@ -699,7 +699,9 @@ bool ResolveUsernameOrPhone(
 	const auto phone = params.value(u"phone"_q);
 	const auto validDomain = [](const QString &domain) {
 		return qthelp::regex_match(
-			u"^[a-zA-Z0-9\\.\\_]+$"_q,
+			CustomBackend::Enabled()
+				? u"^[a-zA-Z0-9\\.\\_\\-]+$"_q
+				: u"^[a-zA-Z0-9\\.\\_]+$"_q,
 			domain,
 			{}
 		).valid();
@@ -835,6 +837,29 @@ bool ResolveUsernameOrPhone(
 			(params.value(u"tdesktop_target"_q) == u"blank"_q),
 	});
 	return true;
+}
+
+bool ResolveFoxMesPost(
+		Window::SessionController *controller,
+		const Match &match,
+		const QVariant &context) {
+	if (!CustomBackend::Enabled()) {
+		return false;
+	}
+	const auto params = url_parse_params(
+		match->captured(1),
+		qthelp::UrlParamNameTransform::ToLower);
+	const auto name = params.value(u"name"_q);
+	const auto topicId = params.value(u"topic"_q).toLongLong();
+	const auto commentId = params.value(u"comment"_q).toLongLong();
+	const auto originalUrl = params.value(u"url"_q);
+	return CustomBackend::DeepLinks::OpenChannelPostLink(
+		controller,
+		name,
+		topicId,
+		commentId,
+		VideoTimestampParam(params),
+		originalUrl);
 }
 
 bool ResolvePrivatePost(
@@ -1933,6 +1958,10 @@ const std::vector<LocalUrlHandler> &LocalUrlHandlers() {
 			ResolveContactToken
 		},
 		{
+			u"^foxmes_post/?\\?(.+)(#|$)"_q,
+			ResolveFoxMesPost
+		},
+		{
 			u"^privatepost/?\\?(.+)(#|$)"_q,
 			ResolvePrivatePost
 		},
@@ -2089,6 +2118,10 @@ QString TryConvertUrlToLocal(QString url) {
 				(query < 0) ? QString() : url.mid(query + 1));
 	}
 	if (CustomBackend::Enabled()) {
+		if (const auto postQuery = CustomBackend::DeepLinks::LocalizePostQuery(url);
+				!postQuery.isEmpty()) {
+			return u"tg://foxmes_post?"_q + postQuery;
+		}
 		const auto internal = CustomBackend::DeepLinks::LocalizeInternalLink(
 			url);
 		if (internal != url) {
@@ -2249,18 +2282,28 @@ QString TryConvertUrlToLocal(QString url) {
 			return base + added + (params.isEmpty() ? QString() : '&' + params);
 		} else if (regex_match(u"^getpremium(/|\\?|#|$)"_q, query, matchOptions)) {
 			return GetPremiumLocalUrl(query);
-		} else if (const auto usernameMatch = regex_match(u"^"
-			"([a-zA-Z0-9\\.\\_]+)"
-			"("
-				"/?\\?|"
-				"/?$|"
-				"/[a-zA-Z0-9\\.\\_\\-]+/?(\\?|$)|"
-				"/\\d+/?(\\?|$)|"
-				"/s/(\\d+|live)/?(\\?|$)|"
-				"/a/\\d+/?(\\?|$)|"
-				"/c/\\d+/?(\\?|$)|"
-				"/\\d+/\\d+/?(\\?|$)"
-			")"_q, query, matchOptions)) {
+		} else if (const auto usernameMatch = regex_match(
+			CustomBackend::Enabled()
+				? u"^([a-zA-Z0-9\\.\\_\\-]+)("
+					"/?\\?|"
+					"/?$|"
+					"/[a-zA-Z0-9\\.\\_\\-]+/?(\\?|$)|"
+					"/\\d+/?(\\?|$)|"
+					"/s/(\\d+|live)/?(\\?|$)|"
+					"/a/\\d+/?(\\?|$)|"
+					"/c/\\d+/?(\\?|$)|"
+					"/\\d+/\\d+/?(\\?|$)"
+				")"_q
+				: u"^([a-zA-Z0-9\\.\\_]+)("
+					"/?\\?|"
+					"/?$|"
+					"/[a-zA-Z0-9\\.\\_\\-]+/?(\\?|$)|"
+					"/\\d+/?(\\?|$)|"
+					"/s/(\\d+|live)/?(\\?|$)|"
+					"/a/\\d+/?(\\?|$)|"
+					"/c/\\d+/?(\\?|$)|"
+					"/\\d+/\\d+/?(\\?|$)"
+				")"_q, query, matchOptions)) {
 			const auto domain = usernameMatch->captured(1);
 			const auto params = query.mid(usernameMatch->captured(0).size()).toString();
 			if (params.indexOf("boost", 0, Qt::CaseInsensitive) >= 0

@@ -871,6 +871,9 @@ void SetChannelAvailableCatalog(
         if (!entry.emoji.isEmpty()) {
             state.emojiByDocumentId[entry.id] = entry.emoji;
         }
+        if (!entry.url.isEmpty()) {
+            StickerSets::Register(session, entry);
+        }
     }
     state.channelCatalog = std::move(entries);
     state.catalogChanged.fire({});

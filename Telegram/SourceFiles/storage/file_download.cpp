@@ -11,6 +11,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/bytes.h"
 #include "core/application.h"
 #include "core/file_location.h"
+#include "custom_backend/native_runtime.h"
+#include "custom_backend/native_speech_adapter.h"
 #include "data/data_document.h"
 #include "data/data_file_origin.h"
 #include "data/data_session.h"
@@ -553,6 +555,15 @@ std::unique_ptr<FileLoader> CreateFileLoader(
 		LoadFromCloudSetting fromCloud,
 		bool autoLoading,
 		uint8 cacheTag) {
+	if (CustomBackend::Enabled()) {
+		if (auto custom = CustomBackend::Speech::CreateModelLoader(
+				session,
+				location,
+				origin,
+				toFile)) {
+			return custom;
+		}
+	}
 	auto result = std::unique_ptr<FileLoader>();
 	v::match(location.data, [&](const StorageFileLocation &data) {
 		result = std::make_unique<mtpFileLoader>(

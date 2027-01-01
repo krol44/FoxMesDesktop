@@ -62,8 +62,31 @@ inline constexpr uint64_t kChannelIdMask = (uint64_t(1) << 40) - 1;
 	return IsChannelDiscussionId(id) ? WireIdFromChannelId(id) : 0;
 }
 
+inline constexpr qint64 kChannelMsgSlotStride = 16;
+inline constexpr qint64 kDiscussionCommentBase = qint64(1) << 30;
+
 [[nodiscard]] inline qint64 ChannelTopicIdFromMsgId(MsgId msgId) {
-	return (msgId.bare >= 16) ? (msgId.bare / 16) : msgId.bare;
+	return (msgId.bare >= kChannelMsgSlotStride)
+		? (msgId.bare / kChannelMsgSlotStride)
+		: msgId.bare;
+}
+
+[[nodiscard]] inline MsgId ChannelMsgIdFromTopicId(qint64 topicId) {
+	return (topicId > 0 && topicId <= (INT32_MAX / kChannelMsgSlotStride))
+		? MsgId(int32(topicId * kChannelMsgSlotStride))
+		: MsgId();
+}
+
+[[nodiscard]] inline qint64 CommentIdFromDiscussionMsgId(MsgId msgId) {
+	return (msgId.bare > kDiscussionCommentBase)
+		? (msgId.bare - kDiscussionCommentBase)
+		: 0;
+}
+
+[[nodiscard]] inline MsgId DiscussionMsgIdFromCommentId(qint64 commentId) {
+	return (commentId > 0 && commentId <= (INT32_MAX - kDiscussionCommentBase))
+		? MsgId(int32(kDiscussionCommentBase + commentId))
+		: MsgId();
 }
 
 [[nodiscard]] inline PeerId ResolveDiscussionShowPeer(PeerId peerId) {

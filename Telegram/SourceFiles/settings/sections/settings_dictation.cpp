@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "chat_helpers/compose/compose_show.h"
 #include "core/application.h"
 #include "core/core_settings.h"
+#include "custom_backend/native_runtime.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "settings/sections/settings_dictation_header.h"
@@ -639,9 +640,11 @@ void DictationBox(
 	AddLanguageRows(content, session, languages);
 	AddDeleteAll(content, show);
 	Ui::AddSkip(content);
-	Ui::AddDivider(content);
-	Ui::AddSkip(content);
-	AddVoiceMethod(content, show);
+	if (!CustomBackend::Enabled()) {
+		Ui::AddDivider(content);
+		Ui::AddSkip(content);
+		AddVoiceMethod(content, show);
+	}
 }
 
 } // namespace Settings
